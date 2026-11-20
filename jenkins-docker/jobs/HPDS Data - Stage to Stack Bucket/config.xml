@@ -1,133 +1,14 @@
 <?xml version='1.1' encoding='UTF-8'?>
 <project>
   <actions/>
-  <description>Stages the HPDS data named in build-spec.json (of the release-control checkout) into the stack bucket as data/&lt;deploy key&gt;/...
-Run by hand; Check For Updates does not call this job. It only checks that the data for the current deploy keys is staged
-and that data/&lt;auth key&gt;/fence_mapping.json exists.
+  <description>Copies the HPDS data named in build-spec.json into the stack bucket (data/&lt;deploy key&gt;/), so Check For Updates can deploy it.
 
-Order of a data release: (1) commit the new source URLs in build-spec.json, (2) run this job with HPDS_VARIANT=both,
-(3) run Check For Updates (or wait for the scheduled run) to deploy.
-Rollback: put the old tar URLs back in build-spec.json (that gives a new deploy key), run this job with both, then Check For Updates.
+How to use: commit the new dataset URLs in build-spec.json, run this job with HPDS_VARIANT=both, then run Check For Updates.
+Rollback: put the previous URLs back in build-spec.json, run this job, then Check For Updates.
 
-HPDS_VARIANT: both (default) = auth, then open, in one build; a failed auth stops before open. auth -&gt; javabins_rekeyed/ (legacy tar
-javabins_rekeyed.tar), open -&gt; destigmatized_javabins_rekeyed/ (legacy tar destigmatized_javabins_rekeyed.tar, concepts removed).
-Per variant the source URL and the deploy key (blame commit of the source_dataset_s3_url / source_destigmatized_dataset_s3_url line)
-are derived from build-spec.json by the same rules as Check For Updates. A variant that is already staged is skipped
-("already staged, skipping"); a staged prefix (manifest.tsv) or tar is never overwritten. data/&lt;auth key&gt;/fence_mapping.json sits
-outside the stage prefixes and is written by the auth variant only (its metadata.json; for a legacy tar, the metadata.json inside the
-tar). The open variant never writes it: PSAMA reads the auth key&apos;s. When the auth variant is already staged per-file but
-fence_mapping.json is missing, this job copies data/&lt;auth key&gt;/javabins_rekeyed/metadata.json to it (server-side, SSE-S3), prints
-&quot;fence_mapping.json restored from the staged metadata.json&quot; and checks that it exists afterwards. An auth variant staged as a legacy
-tar without fence_mapping.json is refused: restage it under a new deploy key (commit a change to the source URL lines of
-build-spec.json, then run this job).
+Accepts a legacy .tar, a flat dataset (.../pheno/datasets/&lt;id&gt;/) or a partitioned dataset (.../pheno-partitioned/datasets/&lt;id&gt;/). It checks the dataset&apos;s manifest before copying and refuses anything that does not match. Consent-zero (c0) partitions are not staged. Data already staged for a deploy key is skipped, never overwritten.
 
-Source URL:
-- ends with .tar: legacy path (assume curated-datasets-s3-role, download, open: RemoveConceptFromMetadata in docker, re-tar, upload).
-- dataset prefix (ends with /, has manifest.json schema bdc-hpds-pheno-release/1 or /2): per-file staging. Each file of the variant is read
-  from the source with curated-datasets-s3-role (an AWS CLI profile in a private temporary config file assumes it; the CLI renews the
-  session, no credential passes through the shell and the profile is used for the source reads only) and streamed through this
-  Jenkins host into the stack bucket with the instance role (SSE-S3, no docker, no Bash_Functions). Before anything is written the
-  job checks that the role can be assumed (sts get-caller-identity) and refuses otherwise. A failure on either side of a copy fails the build. Byte check of every copy against the manifest, the auth
-  variant&apos;s metadata.json also copied to fence_mapping.json, manifest.tsv written last. Refuses: unknown variant, bad manifest, open variant with the full
-  columnMeta (stored sha or, when present, the gunzipped content sha of full and open is equal), auth files from open/. A run that died before manifest.tsv can be retried.
-Partitioned datasets (release contract v2): a dataset prefix whose URL contains /data/hpds/pheno-partitioned/datasets/ and whose
-manifest.json has schema bdc-hpds-pheno-release/2 and layout partitioned holds one HPDS store per consent partition. A URL of one kind
-with a manifest of the other schema is refused. The v1 checks do not apply to a /2 manifest (it has no removal object and no
-columnMeta.javabin destination); the checks of the deploy side of the contract do: the exact destination set (encryption_key,
-metadata.json and phenotypic/PARTITION/allObservationsStore.javabin and phenotypic/PARTITION/columnMeta.javabin for every partition,
-each once, in every variant), partition names of at most 128 characters of [A-Za-z0-9._-] starting with a letter or digit, the path rule
-for src and dest, a sha256 (64 hex, never null) and an integer byte count for every file, each variant entry equal to its files[] or
-partitions[] entry, the encryption_key digest equal to source.key.sha256, and, when an open object exists, open.stigvars_removed
-a boolean: false with no other key in open and no static/conceptsToRemove.txt in files[], or true with the complete removal record
-(see &quot;Open with the stigmatized variables removed&quot; below).
-Partition kind and the global partition: every partition has a kind, study or global (absent reads as study), and a partition is named
-global exactly when its kind is global (a name that is global in another letter case, such as Global, is refused). The auth variant never lists a global partition (no partitions/global/ src, no phenotypic/global/
-dest), so an auth stage never copies one; the open variant lists it (its two entries) when the manifest has one. source.globals is split,
-global or both (absent reads as split) and source.global_partition is exactly mode, present and outcome (absent reads as skip, false,
-none): outcome loaded needs mode load and present true, skipped needs skip and present true, notSelected needs load and present true,
-none needs present false with mode skip, load or refuse. A global partition is in the manifest exactly when the outcome is loaded,
-globals global needs loaded, and a manifest with a global partition needs an open variant. A manifest written before these fields
-existed is still accepted.
-Open with the stigmatized variables removed (open.stigvars_removed=true): the job stages the open variant of such a dataset without
-ALLOW_OPEN_STIGVARS_NOT_REMOVED and with no override. Before anything is staged it checks the whole open.removal record: open holds
-exactly stigvars_removed, removal and files; removal holds exactly concepts_in_list (integer, at least 1), list_sha256 (64 hex, equal to
-the sha256 of static/conceptsToRemove.txt in files[], which must be listed exactly once), list_git_sha (null or 7 to 40 lowercase hex),
-list_source (an s3:// URI), partitions_changed, concepts_removed_total and partitions; removal.partitions names exactly the partitions
-of the manifest, each once, each with exactly name, full_content_sha256, open_content_sha256 (64 hex) and concepts_removed (an integer),
-and concepts_removed above 0 exactly when the two digests differ; partitions_changed is the number of changed partitions and
-concepts_removed_total the sum of concepts_removed, neither 0; open.files holds exactly one entry (whole-number bytes, 64-hex sha256,
-non-empty etag) for open/partitions/PARTITION/columnMeta.javabin of every changed partition and no other, none with the sha256 of the
-full columnMeta.javabin; and the phenotypic/PARTITION/columnMeta.javabin entry of the open variant, for a changed partition, has the
-src open/partitions/PARTITION/columnMeta.javabin with the bytes, sha256 and etag of its open.files entry. Those objects are copied to
-phenotypic/PARTITION/columnMeta.javabin with the same byte check as every other file. The open manifest.tsv then says
-&quot;# stigvars_removed=true&quot; and has no override line, and its rows for the changed partitions show the open/ src. The auth variant
-is the same as without removal.
-
-The files of a variant are staged COPY_PARALLEL at a time (about 1,580 copies per variant for 789 partitions), each followed by a
-byte check against the manifest. The manifest.tsv of a /2 variant carries the extra header lines &quot;# layout=partitioned&quot; and &quot;# partitions=N&quot;, its rows are
-sorted by dest and have a real sha256.
-
-COPY_PARALLEL (default 8, 1 to 64): how many files of a dataset prefix are copied at the same time, each by its own pair of AWS CLI
-processes. During a large stream the upload side buffers up to about 10 x 8 MB and the download side about 256 MB, so a pair can reach a
-few hundred MB: at the default 8 up to about 3 GB of memory in the worst case (every worker on a large file), at 64 more than 20 GB;
-raise it only with the memory of this Jenkins host in mind. 1 copies one file after the other, in manifest order. Above 1, a failed copy or a byte
-mismatch fails the variant after the copies that are already running have ended (no new copy starts), the refusal names the files, and
-no manifest.tsv is written; the rows of manifest.tsv are in the same order whatever the value (v2 sorted by dest, v1 in manifest
-order), so the file is byte-identical to the one of a run with 1. Each file prints one line when its copy starts; the build ends its
-copy phase with a line that gives the number of files, the bytes, the seconds and the parallelism. The legacy .tar path ignores it.
-
-ALLOW_OPEN_STIGVARS_NOT_REMOVED (default false): the open variant of a /2 dataset is served with the full per-partition columnMeta, i.e.
-with the stigmatized variables NOT removed (open.stigvars_removed=false). With the default the job REFUSES to stage it. With true (set
-it on a dev deploy Jenkins only) the job prints a banner and writes &quot;# stigvars_removed=false&quot; and
-&quot;# stigvars_override=true&quot; into the manifest.tsv of the open variant; Check For Updates fails on a staged open variant that has the
-first line without the second. The flag has no effect on /1 datasets and legacy tars, and none on a /2 dataset whose open variant has the
-stigmatized variables removed (open.stigvars_removed=true): that one is staged with the flag false or true alike, and no override line is written.
-
-URL pairs in build-spec.json (the same rule in Check For Updates): the same v1 dataset prefix (/data/hpds/pheno/datasets/) for both
-lines, the same v2 prefix for both lines, or a v2 prefix as source_dataset_s3_url with a v1 prefix as source_destigmatized_dataset_s3_url
-(auth partitioned, open flat). Everything else that has a dataset prefix in it is refused, including a prefix with a .tar. Two .tar URLs
-are not checked. Rollback from v2: put the v1 prefix back in both lines (or only in the open line to roll back open alone).
-
-IAM for the dataset-prefix path:
-- the source bucket (bdc-etl-data-d0d6191) is in another account than this Jenkins: the instance role cannot read it. Dataset prefixes
-  are read through curated_datasets_s3_role (arn:aws:iam::515157839325:role/curated-datasets-s3-role by default, the same role as the
-  legacy .tar path): s3:GetObject on data/hpds/pheno/datasets/* and data/hpds/pheno-partitioned/datasets/* of the source bucket. The instance role needs sts:AssumeRole on it,
-  and the trust policy of curated-datasets-s3-role in account 515157839325 must allow the deploy-account instance role.
-- the source credentials are obtained by the CLI from the instance metadata (credential_source=Ec2InstanceMetadata), so the instance
-  metadata service must be reachable from the Jenkins container, as it already is for every aws call.
-- the instance role writes and lists the stack bucket (stack_s3_bucket): s3:ListBucket (prefix data/*), s3:GetObject and s3:PutObject
-  on data/* (SSE-S3, no KMS). The source role is never used for the stack bucket.
-- the data streams through the Jenkins host (download from the source, upload to the stack bucket, COPY_PARALLEL files at a time): allow time
-  and bandwidth for the large files, allObservationsStore.javabin is tens of GB.
-The legacy .tar path keeps using curated-datasets-s3-role and sources the scripts in the Bash_Functions job workspace
-(assume_role, reset_role, get_stack); Check For Updates no longer runs Bash_Functions first, so if that workspace is missing,
-build Bash_Functions once before a legacy run.
-
-DEPLOY_TO_STAGING_STACK (default false):
-false = stage only; nothing is deployed. A flag-off run can still restore a missing data/&lt;auth key&gt;/fence_mapping.json (auth data
-staged per-file) or refuse an auth variant that is staged as a legacy tar without one (see above).
-true = after every requested variant is staged or already staged, a second build step starts HPDS Data - Deploy to Staging Stack (which
-takes the locks) with the auth, open and genomic deploy keys, and waits for it. That job takes the deployment-state lock and the stack
-lock, resolves the staging stack (environments.next_prod in deployment_state_metadata/stacks.json), re-checks that the data is staged
-and deploys, in this order: (1) PIC-SURE HPDS Auth Deploy, (2) PIC-SURE HPDS Open Deploy, (3) PIC-SURE Auth Micro App Deploy. Why PSAMA:
-it copies data/&lt;auth deploy key&gt;/fence_mapping.json into its container when it starts, so it is redeployed with the dataset. Its
-description names the locks, the time limit and the IAM it needs.
-The genomic deploy key is computed as in Check For Updates (blame commit of the source_genomic_dataset_s3_url line).
-The deploy needs the data of BOTH variants: with HPDS_VARIANT=auth or open the other variant must already be staged for its current
-deploy key. The build is refused, and the deploy job is not started, when: the other variant is not staged, fence_mapping.json is
-missing and cannot be restored (auth staged as a legacy tar), or the genomic deploy key is empty or not a git hash.
-The live stack cannot be targeted from this job: it has no stack parameter and looks up no stack. The deploy job is started only from
-the file the checks write (staging_deploy.properties in the workspace, deleted at the start of every build), which holds the three
-keys and nothing else. If the deploy job does not end SUCCESS this build fails and names it.
-Aborting this build only stops its wait: the deploy job it started keeps running (and releases its lock at the end). To stop the
-deployment, abort the job HPDS Data - Deploy to Staging Stack itself.
-On success the build prints &quot;Deployed to the staging stack only. A later Deployment Pipeline run rebuilds the staging stack from
-build-spec.json.&quot; (Deployment Pipeline targets the staging stack too; the live stack changes only by a stack swap.)
-The deploy step is a non-sandboxed system Groovy script that runs on EVERY build (with the flag off it only prints
-&quot;staging deploy: not requested&quot;). After the job definition is upserted, approve the script under Manage Jenkins, In-process Script
-Approval, before the first build, whatever the flag is.
-The last line of the build says either &quot;Deployed to the staging stack only. A later Deployment Pipeline run rebuilds the staging
-stack from build-spec.json.&quot; or &quot;staging deploy: not requested&quot;.</description>
+After this job is updated, approve its deploy script under Manage Jenkins &gt; In-process Script Approval before the first build.</description>
   <keepDependencies>false</keepDependencies>
   <properties>
     <com.sonyericsson.rebuild.RebuildSettings plugin="rebuild@338.va_0a_b_50e29397">
@@ -138,7 +19,7 @@ stack from build-spec.json.&quot; or &quot;staging deploy: not requested&quot;.<
       <parameterDefinitions>
         <hudson.model.ChoiceParameterDefinition>
           <name>HPDS_VARIANT</name>
-          <description>both stages auth then open; auth stages javabins_rekeyed/, open stages destigmatized_javabins_rekeyed/. Variants that are already staged are skipped.</description>
+          <description>Which variant to stage: both (default), auth or open. A variant already staged is skipped.</description>
           <choices class="java.util.Arrays$ArrayList">
             <a class="string-array">
               <string>both</string>
@@ -149,17 +30,17 @@ stack from build-spec.json.&quot; or &quot;staging deploy: not requested&quot;.<
         </hudson.model.ChoiceParameterDefinition>
         <hudson.model.BooleanParameterDefinition>
           <name>DEPLOY_TO_STAGING_STACK</name>
-          <description>After the requested variants are staged, start HPDS Data - Deploy to Staging Stack (which takes the locks, resolves the staging stack and deploys HPDS auth, HPDS open and PSAMA to it) with the current deploy keys. Needs both variants staged for their current deploy keys and data/&lt;auth key&gt;/fence_mapping.json. Never targets the live stack. Default false: stage only.</description>
+          <description>After staging, deploy to the staging stack (never the live stack). Default false: stage only.</description>
           <defaultValue>false</defaultValue>
         </hudson.model.BooleanParameterDefinition>
         <hudson.model.BooleanParameterDefinition>
           <name>ALLOW_OPEN_STIGVARS_NOT_REMOVED</name>
-          <description>Dev stacks only. Allows the open variant of a partitioned (v2) dataset whose manifest says open.stigvars_removed=false (the open HPDS then serves the full per-partition columnMeta; stigmatized variables are NOT removed) to be staged. Default false: the job refuses it. With true: loud banner and the lines # stigvars_removed=false and # stigvars_override=true in the open manifest.tsv. No effect on v1 datasets and legacy tars, nor on a dataset whose open.stigvars_removed is true (staged without it, no override line).</description>
+          <description>Dev only. Allows an open variant that still contains the stigmatized variables. Default false: refused.</description>
           <defaultValue>false</defaultValue>
         </hudson.model.BooleanParameterDefinition>
         <hudson.model.StringParameterDefinition>
           <name>COPY_PARALLEL</name>
-          <description>How many files of a dataset prefix are copied at the same time (integer, 1 to 64, default 8). 1 copies one file after the other, as before. Each file needs its own pair of AWS CLI processes on this Jenkins host; during a large stream a pair can use a few hundred MB (about 10 x 8 MB for the upload buffer, about 256 MB for the download), so 8 can take up to about 3 GB. A failed copy fails the variant whatever the value; manifest.tsv is the same for every value. Legacy .tar URLs ignore it.</description>
+          <description>Files copied at the same time, 1 to 64 (default 8). 8 can use up to about 3 GB of memory on this host.</description>
           <defaultValue>8</defaultValue>
           <trim>true</trim>
         </hudson.model.StringParameterDefinition>
@@ -218,6 +99,17 @@ rm -f staging_deploy.properties
 # A v2 dataset whose open variant has the stigmatized variables removed (open.stigvars_removed=true, with its removal record) is
 # staged without the parameter; its open manifest.tsv says &quot;# stigvars_removed=true&quot; and has no override line.
 # Contract: bdc-hpds-pheno-release/1 or /2 (manifest.json) and bdc-hpds-deploy/1 (manifest.tsv).
+# manifest.tsv of a /2 variant: the header lines # layout=partitioned, # partitions=N and # excluded=c0:M, rows sorted by dest with a real
+# sha256. A /2 variant never stages a consent-zero partition (name ends in .c0): its entries are left out of the copies and of the rows
+# (encryption_key and metadata.json stay), the manifest is still validated whole, # partitions=N counts the staged partitions, and a
+# variant left with none is refused. v1 datasets and legacy tars are not affected.
+# data/&lt;auth key&gt;/fence_mapping.json is written by the auth variant only (a copy of its metadata.json); a missing one is restored from
+# the staged metadata.json when the auth variant is staged per file, and refused when it is staged as a legacy tar (restage it under a
+# new deploy key: commit a change to the source URL lines of build-spec.json, then run this job).
+# URL pairs: the same v1 prefix for both lines, the same v2 prefix for both lines, or a v2 prefix for auth with a v1 prefix for open.
+# The deploy step after this one is a non-sandboxed system Groovy script that runs on every build: approve it under Manage Jenkins,
+# In-process Script Approval, before the first build (also with DEPLOY_TO_STAGING_STACK=false).
+# The legacy .tar path sources the scripts of the Bash_Functions job workspace; build Bash_Functions once before a legacy run if it is missing.
 
 refuse() {
     echo &quot;REFUSED: $*&quot; &gt;&amp;2
@@ -707,12 +599,17 @@ require_open_override() {
 }
 
 ### Per-file staging from a dataset prefix. No docker. Reads of the source bucket use curated-datasets-s3-role (src_aws), writes to
-### the stack bucket the instance role. IAM needed (see the job description):
+### the stack bucket the instance role. IAM needed:
 #   curated-datasets-s3-role, source bucket: s3:GetObject on data/hpds/pheno/datasets/* and data/hpds/pheno-partitioned/datasets/*; its trust policy allows the instance role
 #   instance role, stack bucket:             s3:ListBucket + s3:GetObject + s3:PutObject on data/*, and sts:AssumeRole on the source role
+#   the trust policy of curated-datasets-s3-role (account 515157839325) must allow the deploy-account instance role, and the instance
+#   metadata service must be reachable from the Jenkins container (the profile uses credential_source=Ec2InstanceMetadata).
+#   The data streams through this host, COPY_PARALLEL files at a time: allow time and bandwidth (allObservationsStore.javabin is tens of GB).
 stage_dataset() {
     local work=dataset_work dataset_id manifest_sha e_src e_dest e_bytes e_sha e_etag expected_rows written_rows copy_start copy_total_bytes
-    local schema layout=flat partitions=&quot;&quot; stigvars_override=false stigvars_removed=false
+    local schema layout=flat partitions=&quot;&quot; excluded_count=0 excluded_names=&quot;&quot; stigvars_override=false stigvars_removed=false
+    # jq: c0 is true for an entry under phenotypic/&lt;p&gt;/ whose partition name ends in .c0 (consent zero)
+    local jq_c0_def=&apos;def c0: (.dest | startswith(&quot;phenotypic/&quot;)) and (.dest | split(&quot;/&quot;)[1] | test(&quot;\\.c0$&quot;)); &apos;
     rm -rf &quot;${work}&quot;
     mkdir -p &quot;${work}&quot;
 
@@ -745,9 +642,20 @@ stage_dataset() {
     dataset_id=&quot;$(jq -r &apos;.dataset_id&apos; &quot;${work}/manifest.json&quot;)&quot;
     manifest_sha=&quot;$(sha256_of &quot;${work}/manifest.json&quot;)&quot;
 
+    # The entries to copy. v2 rows are sorted by dest (jq sorts by code point, independent of the locale); v1 rows keep the manifest order.
+    # A v2 variant never stages a consent-zero partition: every entry under phenotypic/&lt;p&gt;/ whose partition name &lt;p&gt; ends in .c0 is
+    # dropped here (encryption_key and metadata.json stay). The manifest was validated whole above; only what is copied and listed is cut.
+    jq -r --arg v &quot;${variant}&quot; --arg layout &quot;${layout}&quot; &quot;${jq_c0_def}&quot;&apos;.variants[$v] | (if $layout == &quot;partitioned&quot; then map(select(c0 | not)) | sort_by(.dest) else . end)[] | [.src, .dest, (.bytes | tostring), (.sha256 // &quot;-&quot;), (.etag // &quot;-&quot;)] | @tsv&apos; \
+        &quot;${work}/manifest.json&quot; &gt; &quot;${work}/entries.tsv&quot;
+    entries_file=&quot;${work}/entries.tsv&quot;
+
     if [ &quot;${layout}&quot; = partitioned ]; then
-        # distinct &lt;p&gt; of the phenotypic/&lt;p&gt;/... destinations
-        partitions=&quot;$(jq -r --arg v &quot;${variant}&quot; &apos;[.variants[$v][].dest | select(startswith(&quot;phenotypic/&quot;)) | split(&quot;/&quot;)[1]] | unique | length&apos; &quot;${work}/manifest.json&quot;)&quot;
+        # distinct &lt;p&gt; of the phenotypic/&lt;p&gt;/... destinations that are staged
+        partitions=&quot;$(awk -F &apos;\t&apos; &apos;$2 ~ /^phenotypic\// { split($2, a, &quot;/&quot;); seen[a[2]] = 1 } END { n = 0; for (k in seen) n++; print n }&apos; &quot;${entries_file}&quot;)&quot;
+        excluded_names=&quot;$(jq -r --arg v &quot;${variant}&quot; &quot;${jq_c0_def}&quot;&apos;[.variants[$v][] | select(c0) | .dest | split(&quot;/&quot;)[1]] | unique | join(&quot;,&quot;)&apos; &quot;${work}/manifest.json&quot;)&quot;
+        excluded_count=&quot;$(jq -r --arg v &quot;${variant}&quot; &quot;${jq_c0_def}&quot;&apos;[.variants[$v][] | select(c0) | .dest | split(&quot;/&quot;)[1]] | unique | length&apos; &quot;${work}/manifest.json&quot;)&quot;
+        echo &quot;${variant}: excluded ${excluded_count} consent-zero (c0) partitions: ${excluded_names}&quot;
+        [ &quot;${partitions}&quot; -gt 0 ] || refuse &quot;${variant}: every partition of ${source_url} is a consent-zero (c0) partition, which is never staged; nothing would be left to stage&quot;
     fi
 
     {
@@ -756,6 +664,7 @@ stage_dataset() {
         if [ &quot;${layout}&quot; = partitioned ]; then
             echo &quot;# layout=partitioned&quot;
             echo &quot;# partitions=${partitions}&quot;
+            echo &quot;# excluded=c0:${excluded_count}&quot;
         fi
         echo &quot;# dataset_id=${dataset_id}&quot;
         echo &quot;# source=${source_url}&quot;
@@ -769,11 +678,6 @@ stage_dataset() {
         printf &apos;dest\tbytes\tsha256\tetag\tsrc\n&apos;
     } &gt; &quot;${work}/manifest.tsv&quot;
 
-    # v2 rows are sorted by dest (jq sorts by code point, independent of the locale); v1 rows keep the manifest order
-    jq -r --arg v &quot;${variant}&quot; --arg layout &quot;${layout}&quot; &apos;.variants[$v] | (if $layout == &quot;partitioned&quot; then sort_by(.dest) else . end)[] | [.src, .dest, (.bytes | tostring), (.sha256 // &quot;-&quot;), (.etag // &quot;-&quot;)] | @tsv&apos; \
-        &quot;${work}/manifest.json&quot; &gt; &quot;${work}/entries.tsv&quot;
-
-    entries_file=&quot;${work}/entries.tsv&quot;
     copy_start=&quot;${SECONDS}&quot;
     if [ &quot;${copy_parallel}&quot; = 1 ]; then
         # one after the other: the loop reads entries.tsv on stdin, which is why every aws call in copy_entry reads /dev/null or the pipe
@@ -790,7 +694,7 @@ stage_dataset() {
     echo &quot;Copied $(wc -l &lt; &quot;${entries_file}&quot; | tr -d &apos; &apos;) files, ${copy_total_bytes} bytes, in $((SECONDS - copy_start)) s (COPY_PARALLEL=${copy_parallel})&quot;
 
     # Never publish a manifest.tsv that lists fewer files than the variant has.
-    expected_rows=&quot;$(jq -r --arg v &quot;${variant}&quot; &apos;.variants[$v] | length&apos; &quot;${work}/manifest.json&quot;)&quot;
+    expected_rows=&quot;$(jq -r --arg v &quot;${variant}&quot; --arg layout &quot;${layout}&quot; &quot;${jq_c0_def}&quot;&apos;.variants[$v] | if $layout == &quot;partitioned&quot; then map(select(c0 | not)) else . end | length&apos; &quot;${work}/manifest.json&quot;)&quot;
     # rows = the lines after the column header (every header line starts with &apos;#&apos;, the column header is the first line that does not)
     written_rows=&quot;$(awk &apos;!/^#/ { n++ } END { print n - 1 }&apos; &quot;${work}/manifest.tsv&quot;)&quot;
     [ &quot;${written_rows}&quot; = &quot;${expected_rows}&quot; ] || refuse &quot;manifest.tsv has ${written_rows} data rows, the ${variant} variant has ${expected_rows} entries; not uploading it&quot;

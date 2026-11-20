@@ -1715,14 +1715,13 @@ r = E.parse(sys.argv[2] + "/HPDS Data - Deploy to Staging Stack/config.xml").get
 defined = [p.findtext("name") for p in r.findall(".//parameterDefinitions/*")]
 assert passed == set(defined) and len(defined) == 3, (sorted(passed), defined)
 PY
-check "deploy step: after the deploy job succeeded it prints exactly the 'Deployed to the staging stack only' line, once, as its last statement" python3 -I - "$T/import.groovy" "$T/import.desc" << 'PY'
+check "deploy step: after the deploy job succeeded it prints exactly the 'Deployed to the staging stack only' line, once, as its last statement" python3 -I - "$T/import.groovy" << 'PY'
 import sys
 line = 'println "Deployed to the staging stack only. A later Deployment Pipeline run rebuilds the staging stack from build-spec.json."'
 g = open(sys.argv[1]).read()
 assert g.count("Deployed to the staging stack only") == 1
 assert g.rstrip("\n").split("\n")[-1] == line
 assert g.index("deploy(deployJobName") < g.index(line)
-assert "Deployed to the staging stack only. A later Deployment Pipeline run rebuilds the staging stack from build-spec.json." in open(sys.argv[2]).read()
 PY
 check "deploy step: without a request it prints exactly 'staging deploy: not requested' and returns" python3 -I - "$T/import.groovy" << 'PY'
 import re, sys
@@ -1732,14 +1731,6 @@ assert g.count("not requested") == 1
 PY
 check "deploy step: downstream builds carry the upstream cause" bash -c "grep -q 'new CauseAction(new Cause.UpstreamCause(build))' '$T/import.groovy'"
 check "deploy step: DEPLOY_TO_STAGING_STACK=true without the file aborts" bash -c "grep -q 'throw new AbortException(\"DEPLOY_TO_STAGING_STACK is true' '$T/import.groovy'"
-check "stage description: names the option, the deploy job and its locks, the three jobs, PSAMA/fence_mapping.json, the live stack and next_prod" bash -c "for w in DEPLOY_TO_STAGING_STACK 'starts HPDS Data - Deploy to Staging Stack (which takes the locks)' 'deployment-state lock and the stack lock' 'PIC-SURE HPDS Auth Deploy' 'PIC-SURE HPDS Open Deploy' 'PIC-SURE Auth Micro App Deploy' 'fence_mapping.json into its container' 'cannot be targeted' next_prod; do grep -qF -- \"\$w\" '$T/import.desc' || { echo missing: \$w; exit 1; }; done"
-check "stage description: the old notes are gone (no overlap warning, no stack lookup, 'nothing else happens')" bash -c "! grep -qiE 'holds no deployment-state lock|stack swap is in progress|may be live by the end|get_stack staging|Only the staging stack is looked up|stage only, nothing else happens|before a build with DEPLOY_TO_STAGING_STACK|resolved once' '$T/import.desc'"
-check "stage description: a flag-off run can still restore a missing fence_mapping.json or refuse a legacy auth tar without one" bash -c "grep -qF 'A flag-off run can still restore a missing data/<auth key>/fence_mapping.json' '$T/import.desc' && grep -qF 'refuse an auth variant that is staged as a legacy tar without one' '$T/import.desc'"
-check "stage description: the success line, Deployment Pipeline rebuilding the staging stack, and the live stack changing only by a swap" bash -c "grep -qF 'Deployed to the staging stack only. A later Deployment Pipeline run rebuilds the staging stack from build-spec.json.' '$T/import.desc' && grep -qF 'the live stack changes only by a stack swap' '$T/import.desc'"
-check "stage description: fence_mapping.json is written by the auth variant only, the open variant never writes it" bash -c "grep -qF 'written by the auth variant only' '$T/import.desc' && grep -qF 'The open variant never writes it' '$T/import.desc' && ! grep -qF 'rewritten by every variant' '$T/import.desc'"
-check "stage description: the repair of a missing fence mapping and the refusal for a legacy tar are described" bash -c "grep -qF 'fence_mapping.json restored from the staged metadata.json' '$T/import.desc' && grep -qF 'data/<auth key>/javabins_rekeyed/metadata.json' '$T/import.desc' && grep -qF 'legacy tar without' '$T/import.desc' && grep -qF 'restage it under a new deploy key' '$T/import.desc'"
-check "stage description: the deploy step runs on every build, so the script is approved before the first build whatever the flag" bash -c "grep -qF 'runs on EVERY build' '$T/import.desc' && grep -qF 'before the first build, whatever the flag is' '$T/import.desc'"
-check "stage description: Bash_Functions is needed for a legacy run only" bash -c "grep -qF 'build Bash_Functions once before a legacy run.' '$T/import.desc'"
 check "CFU description: the fence hint covers per-file data (restored by the stage job) and legacy tars (restage under a new deploy key)" bash -c "grep -qF 'restores it from the staged metadata.json' '$T/cfu.desc' && grep -qF 'legacy tar must be restaged under a new deploy key' '$T/cfu.desc'"
 check "the description test looks at the <description> element only (the markup of the file is not in it)" bash -c "! grep -qE '<hudson|<builders|&lt;|&gt;' '$T/import.desc' && grep -qF 'data/<deploy key>/' '$T/import.desc'"
 
@@ -1831,7 +1822,6 @@ assert cp.findtext("name") == "COPY_PARALLEL" and cp.findtext("defaultValue") ==
 PY
 check "Stage job: source_s3_url and destination_bucket_hash are gone from the job" test "$(grep -cE 'source_s3_url|destination_bucket_hash' "$IMPORT_XML")" = 0
 check "Stage job: release-control checkout is still configured" bash -c "grep -q '<url>\${release_control_git_repo}</url>' '$IMPORT_XML' && grep -q '<name>\${release_control_git_hash}</name>' '$IMPORT_XML'"
-check "Stage job: description names standalone use, the order and the rollback" bash -c "grep -q 'Run by hand' '$T/import.desc' && grep -q 'commit the new source URLs' '$T/import.desc' && grep -q 'Rollback' '$T/import.desc' && grep -q 'curated-datasets-s3-role' '$T/import.desc' && grep -q 'bdc-etl-data-d0d6191' '$T/import.desc'"
 check "Stage job: removed parameters are gone from both jobs" test "$(grep -cE 'isDestigmatized|output_file_name|disable_rekey' "$IMPORT_XML" "$CFU_XML" | awk -F: '{s+=$2} END {print s}')" = 0
 check "Run Rekey - Standalone is deleted" test ! -e "$JOBS/Run Rekey - Standalone"
 check "no view or job references Run Rekey - Standalone" test "$(grep -rl --exclude-dir=tests 'Run Rekey - Standalone' "$HERE/.." | wc -l | tr -d ' ')" = 0
@@ -1863,17 +1853,11 @@ assert "Check For Updates" in views["Deployment"]
 PY
 check "renames: the Dictionary Weights job names the renamed restore job" grep -qF "$NEW_RESTORE_NAME" "$JOBS/PIC-SURE Dictionary Weights Build and Run/config.xml"
 check "renames: all four error hints in Check For Updates name the stage job, and none names another job to run" bash -c "test \"\$(grep -c 'ERROR: .*run $NEW_STAGE_NAME' '$T/cfu.sh')\" = 4 && test \"\$(grep 'ERROR: ' '$T/cfu.sh' | grep -o 'run [A-Z][A-Za-z]* [A-Za-z]*' | sort -u | tr '\\n' ,)\" = 'run HPDS Data,'"
-check "renames: the descriptions point to the new names (Check For Updates to the stage job, the stage job to the deploy job)" bash -c "grep -qF '$NEW_STAGE_NAME' '$T/cfu.desc' && grep -qF '$NEW_DEPLOY_NAME' '$T/import.desc'"
+check "renames: Check For Updates describes the stage job by its new name, and the stage job still names the deploy job it starts" bash -c "grep -qF '$NEW_STAGE_NAME' '$T/cfu.desc' && grep -qF '$NEW_DEPLOY_NAME' '$IMPORT_XML'"
 LEGACY_BUCKET_WORD="avillach-73""-bdcatalyst-etl"
 check "the new deploy job and the stage job never mention the legacy bucket" test "$(grep -c "$LEGACY_BUCKET_WORD" "$JOBS/$NEW_DEPLOY_NAME/config.xml" "$IMPORT_XML" | awk -F: '{s+=$2} END {print s}')" = 0
 
 # ---- the stage job description: IAM of the dataset-prefix path
-check "stage description: dataset prefixes are read through curated_datasets_s3_role, the role of the tar path" bash -c "grep -qF 'Dataset prefixes are read through curated_datasets_s3_role' '$T/import.desc' && grep -qF 'the same role as the legacy .tar path' '$T/import.desc' && grep -qF 'arn:aws:iam::515157839325:role/curated-datasets-s3-role' '$T/import.desc'"
-check "stage description: the instance role writes and lists the stack bucket, the source role never touches it" bash -c "grep -qF 'the instance role writes and lists the stack bucket' '$T/import.desc' && grep -qF 'The source role is never used for the stack bucket' '$T/import.desc' && grep -qF 'sts:AssumeRole' '$T/import.desc'"
-check "stage description: data streams through the Jenkins host, allow time and bandwidth" bash -c "grep -qF 'streams through the Jenkins host' '$T/import.desc' && grep -qF 'time and bandwidth' '$T/import.desc'"
-check "stage description: the old server-side-copy and instance-role-reads text is gone" bash -c "! grep -qiE 'server-side copies of the|no assume_role|instance role of this Jenkins needs for the dataset-prefix path|source bucket \(bdc-etl-data-d0d6191\): s3:ListBucket' '$T/import.desc'"
-check "stage description: the trust policy of the source role must allow the deploy-account instance role" bash -c "grep -qF 'trust policy of curated-datasets-s3-role in account 515157839325 must allow the deploy-account instance role' '$T/import.desc'"
-check "stage description: the CLI gets the source credentials from the instance metadata (credential_source=Ec2InstanceMetadata), so IMDS must be reachable" bash -c "grep -qF 'credential_source=Ec2InstanceMetadata' '$T/import.desc' && grep -qF 'instance metadata service must be reachable from the Jenkins container' '$T/import.desc'"
 check "stage job: no names, task ids or workspace notes in the description or the shell step" bash -c "! grep -qiE 'thomas|umbrella|forgejo|local forge|claude|\bT[0-9]{2}[a-z]?\b' '$T/import.desc' '$T/import.sh'"
 
 # ================================================================ Release contract v2 (partitioned datasets)
@@ -1886,6 +1870,7 @@ DATASET2_DIR="$FAKE_S3/$SRC_BUCKET/data/hpds/pheno-partitioned/datasets/$DATASET
 V2_OPEN_NOTE='OPEN: STIGMATIZED VARIABLES NOT REMOVED (dev only)'
 
 # make_dataset_v2 [partitions, default 3]: a partitioned dataset with an auth and an open variant (same entries), no removal object.
+# V2_NAMES (space-separated) replaces the partition names and their count.
 # Partition names use only the placeholder accessions; with more than 3 partitions the rest are phs000000.cN.
 make_dataset_v2() {
     local d="$DATASET2_DIR"
@@ -1903,6 +1888,9 @@ i = 2
 while len(names) < n:
     names.append("phs000000.c%d" % i)
     i += 1
+if os.environ.get("V2_NAMES"):
+    names = os.environ["V2_NAMES"].split()
+    n = len(names)
 names.sort()
 
 def entry(rel, **extra):
@@ -2048,7 +2036,7 @@ check "v2 manifest.tsv has # layout=partitioned" tsv_header_has "$M2" "# layout=
 check "v2 manifest.tsv has # partitions=3" tsv_header_has "$M2" "# partitions=3"
 check "v2 manifest.tsv has the dataset_id, source and manifest_sha256 lines" bash -c "grep -qxF '# dataset_id=$DATASET_ID2' '$M2' && grep -qxF '# source=$DATASET_URL2' '$M2' && grep -qxF '# manifest_sha256=$(sha "$DATASET2_DIR/manifest.json")' '$M2'"
 check "v2 auth manifest.tsv has no stigvars lines" test "$(grep -c stigvars "$M2")" = 0
-check "v2 manifest.tsv: header is 7 comment lines then the column header" test "$(grep -c '^#' "$M2")" = 7 -a "$(grep -v '^#' "$M2" | head -1)" = "$(printf 'dest\tbytes\tsha256\tetag\tsrc')"
+check "v2 manifest.tsv: header is 8 comment lines (the # excluded= line included) then the column header" test "$(grep -c '^#' "$M2")" = 8 -a "$(grep -v '^#' "$M2" | head -1)" = "$(printf 'dest\tbytes\tsha256\tetag\tsrc')"
 check "v2 manifest.tsv: one row per variant entry (8 = key + metadata + 2 per partition), counted after the column header" test "$(tsv_rows "$M2" | wc -l | tr -d ' ')" = 8 -a "$(jq '.variants.auth | length' "$DATASET2_DIR/manifest.json")" = 8
 check "v2 manifest.tsv: the rows are sorted by dest" bash -c "tsv_rows() { grep -v '^#' '$M2' | tail -n +2; }; tsv_rows | cut -f1 | LC_ALL=C sort -c"
 check "v2 manifest.tsv: the sha256 column is a real digest in every row (never -)" test "$(tsv_rows "$M2" | cut -f3 | grep -cE '^[0-9a-f]{64}$')" = 8
@@ -2075,8 +2063,8 @@ run_import auth "$DATASET_URL2"
 M2="$STAGE/$AUTH_DIR/manifest.tsv"
 check "v2 12 partitions: # partitions=12 (distinct <p>)" tsv_header_has "$M2" "# partitions=12"
 check "v2 12 partitions: 26 rows = key + metadata + 2 x 12" test "$(tsv_rows "$M2" | wc -l | tr -d ' ')" = 26
-check "v2 12 partitions: the old fixed 'tail -n +7' count would be wrong (it would count the extra header lines as rows)" test "$(tail -n +7 "$M2" | wc -l | tr -d ' ')" = 28
-check "v2 12 partitions: no row is a header line and no header line is a row" test "$(grep -c '^#' "$M2")" = 7 -a "$(grep -v '^#' "$M2" | wc -l | tr -d ' ')" = 27
+check "v2 12 partitions: the old fixed 'tail -n +7' count would be wrong (it would count the extra header lines as rows)" test "$(tail -n +7 "$M2" | wc -l | tr -d ' ')" = 29
+check "v2 12 partitions: no row is a header line and no header line is a row" test "$(grep -c '^#' "$M2")" = 8 -a "$(grep -v '^#' "$M2" | wc -l | tr -d ' ')" = 27
 # the row-count guard still holds for v2: a loop cut short must not publish a manifest.tsv
 reset_world
 make_dataset_v2
@@ -2128,7 +2116,7 @@ want_files="$( (jq -r '.variants.open[].dest' "$DATASET2_DIR/manifest.json"; ech
 check "v2 open manifest.tsv: variant, layout and partitions lines" bash -c "grep -qxF '# variant=open' '$OM2' && grep -qxF '# layout=partitioned' '$OM2' && grep -qxF '# partitions=3' '$OM2'"
 check "v2 open manifest.tsv has # stigvars_removed=false and # stigvars_override=true" bash -c "grep -qxF '# stigvars_removed=false' '$OM2' && grep -qxF '# stigvars_override=true' '$OM2'"
 check "v2 open manifest.tsv with the override: every # line is before the column header (none among the rows)" test "$(awk '/^#/ && body { n++ } !/^#/ { body = 1 } END { print n + 0 }' "$OM2")" = 0
-check "v2 open manifest.tsv: 9 comment lines, 8 rows counted after the column header" test "$(grep -c '^#' "$OM2")" = 9 -a "$(tsv_rows "$OM2" | wc -l | tr -d ' ')" = 8
+check "v2 open manifest.tsv: 10 comment lines, 8 rows counted after the column header" test "$(grep -c '^#' "$OM2")" = 10 -a "$(tsv_rows "$OM2" | wc -l | tr -d ' ')" = 8
 check "v2 open: the open prefix carries the full per-partition columnMeta.javabin" cmp "$STAGE/$OPEN_DIR/phenotypic/phs000000.c1/columnMeta.javabin" "$DATASET2_DIR/partitions/phs000000.c1/columnMeta.javabin"
 check "v2 open: a loud banner is printed" bash -c "grep -qF '$V2_OPEN_NOTE' '$T/out' && grep -q '^\*\*\*\*' '$T/out' && grep -qF 'FULL per-partition columnMeta' '$T/out'"
 check "v2 open staging writes no fence_mapping.json" test ! -e "$STAGE/fence_mapping.json"
@@ -2496,7 +2484,7 @@ want_files="$( (jq -r '.variants.open[].dest' "$DATASET2_DIR/manifest.json"; ech
 check "removal: manifest.tsv has # stigvars_removed=true and no override line, nor any other stigvars line" bash -c "grep -qxF '# stigvars_removed=true' '$RM_OM' && test \$(grep -c stigvars '$RM_OM') = 1 && ! grep -q 'stigvars_override' '$RM_OM'"
 check "removal: manifest.tsv header: variant, layout, partitions and manifest_sha256" bash -c "grep -qxF '# variant=open' '$RM_OM' && grep -qxF '# layout=partitioned' '$RM_OM' && grep -qxF '# partitions=3' '$RM_OM' && grep -qxF '# manifest_sha256=$(sha "$DATASET2_DIR/manifest.json")' '$RM_OM'"
 check "removal: every # line of manifest.tsv is before the column header (none among the rows)" test "$(awk '/^#/ && body { n++ } !/^#/ { body = 1 } END { print n + 0 }' "$RM_OM")" = 0
-check "removal: manifest.tsv has 8 comment lines and 8 rows counted after the column header" test "$(grep -c '^#' "$RM_OM")" = 8 -a "$(tsv_rows "$RM_OM" | wc -l | tr -d ' ')" = 8
+check "removal: manifest.tsv has 9 comment lines and 8 rows counted after the column header" test "$(grep -c '^#' "$RM_OM")" = 9 -a "$(tsv_rows "$RM_OM" | wc -l | tr -d ' ')" = 8
 check "removal: the rows of the two changed partitions show the open/partitions/<p>/columnMeta.javabin src" bash -c "test \$(grep -v '^#' '$RM_OM' | tail -n +2 | cut -f5 | grep -c '^open/partitions/.*/columnMeta.javabin\$') = 2 && grep -v '^#' '$RM_OM' | tail -n +2 | cut -f1,5 | grep -qxF \"\$(printf 'phenotypic/phs000000.c1/columnMeta.javabin\topen/partitions/phs000000.c1/columnMeta.javabin')\""
 check "removal: the row of the unchanged partition shows the partitions/ src" bash -c "grep -v '^#' '$RM_OM' | tail -n +2 | cut -f1,5 | grep -qxF \"\$(printf 'phenotypic/phs999999.c1/columnMeta.javabin\tpartitions/phs999999.c1/columnMeta.javabin')\""
 check "removal: the rows equal the variant entries (dest, bytes, sha256, etag, src), sorted by dest" bash -c "diff <(jq -r '.variants.open | sort_by(.dest)[] | [.dest, (.bytes | tostring), .sha256, .etag, .src] | @tsv' '$DATASET2_DIR/manifest.json') <(grep -v '^#' '$RM_OM' | tail -n +2)"
@@ -2923,6 +2911,91 @@ unset FAKE_CORRUPT_COPY
 [ "$rc" != 0 ] && grep -q 'manifest says' "$T/err" && ok "v2: a byte-count mismatch after a nested copy fails the build" || bad "v2 byte mismatch (rc=$rc)"
 check "v2 byte mismatch: no manifest.tsv" test ! -e "$STAGE/$AUTH_DIR/manifest.tsv"
 
+# ---- consent-zero (.c0) partitions are never staged (both variants, always on)
+# phs000000.c0 is dropped; phs000000.c1, phs999999.c1, phs123456.c01 and phs999999.c0x are not (a name that merely contains c0).
+C0_NAMES="phs000000.c0 phs000000.c1 phs999999.c1 phs123456.c01 phs999999.c0x"
+reset_world
+V2_NAMES="$C0_NAMES" make_dataset_v2
+allow_flag
+run_import both "$DATASET_URL2"
+no_allow_flag
+[ "$rc" = 0 ] && ok "c0: both variants of a dataset with a c0 partition are staged (exit 0)" || { bad "c0: staging (rc=$rc)"; cat "$T/err"; }
+for v in auth open; do
+    if [ "$v" = auth ]; then sd=$AUTH_DIR; else sd=$OPEN_DIR; fi
+    CM="$STAGE/$sd/manifest.tsv"
+    want="$( (jq -r --arg v "$v" '.variants[$v][].dest | select(startswith("phenotypic/phs000000.c0/") | not)' "$DATASET2_DIR/manifest.json"; echo manifest.tsv) | sort | tr '\n' ' ')"
+    [ "$(stage_files $sd)" = "$want" ] && ok "c0 $v: staged files are the variant without the phs000000.c0 files" || bad "c0 $v layout: $(stage_files $sd)"
+    check "c0 $v: nothing of phs000000.c0 was copied (no staged file, no row, no call)" bash -c "test ! -e '$STAGE/$sd/phenotypic/phs000000.c0' && ! grep -q 'phs000000.c0/' '$CM' && ! grep -q 'phs000000.c0/' '$FAKE_AWS_LOG'"
+    check "c0 $v: phs123456.c01 and phs999999.c0x are staged (only names ending in .c0 are dropped)" test -f "$STAGE/$sd/phenotypic/phs123456.c01/allObservationsStore.javabin" -a -f "$STAGE/$sd/phenotypic/phs999999.c0x/columnMeta.javabin"
+    check "c0 $v: # partitions=4 counts the staged partitions" tsv_header_has "$CM" "# partitions=4"
+    check "c0 $v: # excluded=c0:1 is the line right after # partitions=" test "$(grep -A1 '^# partitions=' "$CM" | tail -1)" = "# excluded=c0:1"
+    check "c0 $v: 2 + 2 x 4 rows, sorted by dest, distinct partitions == # partitions" bash -c "test \$(grep -v '^#' '$CM' | tail -n +2 | wc -l | tr -d ' ') = 10 && grep -v '^#' '$CM' | tail -n +2 | cut -f1 | LC_ALL=C sort -c && test \$(grep -v '^#' '$CM' | tail -n +2 | cut -f1 | grep '^phenotypic/' | cut -d/ -f2 | sort -u | wc -l | tr -d ' ') = 4"
+    check "c0 $v: encryption_key and metadata.json are kept" bash -c "grep -q '^encryption_key	' '$CM' && grep -q '^metadata.json	' '$CM'"
+    check "c0 $v: console line names the dropped partition" grep -qxF "$v: excluded 1 consent-zero (c0) partitions: phs000000.c0" "$T/out"
+done
+check "c0: the fence mapping of the auth variant is still written" test -f "$STAGE/fence_mapping.json"
+
+# several c0 partitions: comma-separated names in name order, and the same with COPY_PARALLEL=1
+reset_world
+V2_NAMES="phs999999.c0 phs000000.c1 phs000000.c0" make_dataset_v2
+export COPY_PARALLEL=1
+run_import auth "$DATASET_URL2"
+unset COPY_PARALLEL
+[ "$rc" = 0 ] && grep -qxF "auth: excluded 2 consent-zero (c0) partitions: phs000000.c0,phs999999.c0" "$T/out" && ok "c0: two partitions dropped, named comma-separated (COPY_PARALLEL=1)" || { bad "c0 two (rc=$rc)"; cat "$T/err"; }
+check "c0 two: # partitions=1 and # excluded=c0:2" bash -c "grep -qxF '# partitions=1' '$STAGE/$AUTH_DIR/manifest.tsv' && grep -qxF '# excluded=c0:2' '$STAGE/$AUTH_DIR/manifest.tsv'"
+
+# no c0 partition: # excluded=c0:0 is still there, the console line says 0
+reset_world
+make_dataset_v2
+run_import auth "$DATASET_URL2"
+check "c0 none: # excluded=c0:0 right after # partitions=3, once" test "$(grep -A1 '^# partitions=' "$STAGE/$AUTH_DIR/manifest.tsv" | tail -1)" = "# excluded=c0:0" -a "$(grep -c '^# excluded=' "$STAGE/$AUTH_DIR/manifest.tsv")" = 1
+check "c0 none: the console line says 0" grep -qxF "auth: excluded 0 consent-zero (c0) partitions: " "$T/out"
+
+# the global partition of the open variant is not a c0 partition and stays
+reset_world
+V2_NAMES="phs000000.c0 phs000000.c1" V2_GLOBAL=1 make_dataset_v2
+allow_flag
+run_import open "$DATASET_URL2"
+no_allow_flag
+check "c0 open with a global partition: global is staged, c0 is not, # partitions=2" bash -c "test -f '$STAGE/$OPEN_DIR/phenotypic/global/columnMeta.javabin' && test ! -e '$STAGE/$OPEN_DIR/phenotypic/phs000000.c0' && grep -qxF '# partitions=2' '$STAGE/$OPEN_DIR/manifest.tsv' && grep -qxF '# excluded=c0:1' '$STAGE/$OPEN_DIR/manifest.tsv'"
+
+# the whole manifest is still validated: a damaged c0 entry refuses the variant although it would not be copied
+reset_world
+V2_NAMES="phs000000.c0 phs000000.c1" make_dataset_v2
+mutate_v2 '.variants.auth |= map(select(.dest != "phenotypic/phs000000.c0/columnMeta.javabin"))'
+run_import auth "$DATASET_URL2"
+[ "$rc" != 0 ] && grep -q 'REFUSED' "$T/err" && ok "c0: a c0 entry missing from the variant is still refused (validation runs on the full manifest)" || bad "c0 full validation (rc=$rc)"
+check "c0 full validation: no manifest.tsv" test ! -e "$STAGE/$AUTH_DIR/manifest.tsv"
+
+# only c0 partitions: nothing would be left, refused, no manifest.tsv, no copy
+reset_world
+V2_NAMES="phs000000.c0 phs999999.c0" make_dataset_v2
+run_import auth "$DATASET_URL2"
+[ "$rc" != 0 ] && grep -q 'REFUSED: auth: every partition of .* is a consent-zero (c0) partition' "$T/err" && ok "c0 only: the variant is refused with a clear message" || { bad "c0 only (rc=$rc)"; cat "$T/err"; }
+check "c0 only: no manifest.tsv and nothing staged" bash -c "test ! -e '$STAGE/$AUTH_DIR/manifest.tsv' && test ! -e '$STAGE/$AUTH_DIR' && test \$(grep -c 'cp - ' '$FAKE_AWS_LOG') = 0"
+check "c0 only: the console line was still printed" grep -qxF "auth: excluded 2 consent-zero (c0) partitions: phs000000.c0,phs999999.c0" "$T/out"
+
+# v1 (flat): unchanged, no # excluded= line
+reset_world
+make_dataset
+run_import auth "$DATASET_URL"
+check "c0: a v1 manifest.tsv has no # excluded= line and the console has no c0 line" bash -c "! grep -q '^# excluded=' '$STAGE/$AUTH_DIR/manifest.tsv' && ! grep -q 'consent-zero' '$T/out'"
+
+
+# ---- the job description and the parameter descriptions are short plain text
+check "stage description: what the job does, how to use it, the rollback, the accepted source kinds, c0, skip and the script approval" bash -c "for w in 'Copies the HPDS data named in build-spec.json into the stack bucket' 'How to use: commit the new dataset URLs in build-spec.json, run this job with HPDS_VARIANT=both, then run Check For Updates.' 'Rollback: put the previous URLs back in build-spec.json' 'a legacy .tar' '.../pheno/datasets/<id>/' '.../pheno-partitioned/datasets/<id>/' 'Consent-zero (c0) partitions are not staged.' 'skipped, never overwritten' 'In-process Script Approval before the first build'; do grep -qF -- \"\$w\" '$T/import.desc' || { echo missing: \$w; exit 1; }; done"
+check "stage description: short (at most 1,200 characters) and ends with the script approval line" bash -c "test \$(wc -c < '$T/import.desc') -le 1200 && grep -q 'approve its deploy script under Manage Jenkins > In-process Script Approval before the first build\.\$' '$T/import.desc'"
+check "stage job: the four parameter descriptions are the short texts" python3 -I - "$IMPORT_XML" << 'PY'
+import sys, xml.etree.ElementTree as E
+r = E.parse(sys.argv[1]).getroot()
+d = {e.findtext("name"): " ".join(e.findtext("description").split()) for e in r.findall(".//parameterDefinitions/*")}
+assert d["HPDS_VARIANT"] == "Which variant to stage: both (default), auth or open. A variant already staged is skipped.", d
+assert d["DEPLOY_TO_STAGING_STACK"] == "After staging, deploy to the staging stack (never the live stack). Default false: stage only.", d
+assert d["ALLOW_OPEN_STIGVARS_NOT_REMOVED"] == "Dev only. Allows an open variant that still contains the stigmatized variables. Default false: refused.", d
+assert d["COPY_PARALLEL"] == "Files copied at the same time, 1 to 64 (default 8). 8 can use up to about 3 GB of memory on this host.", d
+PY
+check "stage shell: the rules the code relies on are in its header comments (c0, excluded line, fence mapping, script approval, IAM trust)" bash -c "for w in '# excluded=c0:M' 'never stages a consent-zero partition' 'fence_mapping.json is written by the auth variant only' 'In-process Script Approval' 'trust policy of curated-datasets-s3-role' 'Bash_Functions job workspace'; do grep -qF -- \"\$w\" '$T/import.sh' || { echo missing: \$w; exit 1; }; done"
+
 # ---- the URL rule matrix (shared block of the stage job and Check For Updates)
 V1A="$DATASET_URL"
 V1B="s3://$SRC_BUCKET/data/hpds/pheno/datasets/2026-11-05T0000Z/"
@@ -2976,25 +3049,16 @@ run_import_in_repo both
 check "the stage job and CFU print the same v2 rule text" bash -c "grep -F 'allowed: the same v1 prefix' '$T/shared.import' | head -1 | cmp -s - <(grep -F 'allowed: the same v1 prefix' '$T/shared.cfu' | head -1)"
 
 # ---- descriptions and parameter
-check "stage job: the ALLOW_OPEN_STIGVARS_NOT_REMOVED parameter says dev only, refuse by default, and what it writes" python3 -I - "$IMPORT_XML" << 'PY'
+check "stage job: the ALLOW_OPEN_STIGVARS_NOT_REMOVED parameter says dev only and refuse by default" python3 -I - "$IMPORT_XML" << 'PY'
 import sys, xml.etree.ElementTree as E
 r = E.parse(sys.argv[1]).getroot()
 b = [e for e in r.findall(".//hudson.model.BooleanParameterDefinition") if e.findtext("name") == "ALLOW_OPEN_STIGVARS_NOT_REMOVED"][0]
 d = " ".join(b.findtext("description").split())
 assert b.findtext("defaultValue") == "false"
-for w in ("Dev stacks only", "Default false", "refuses it", "stigvars_removed=false", "stigvars_override=true", "banner"):
+for w in ("Dev only", "Default false", "refused", "stigmatized variables"):
     assert w in d, w
 PY
-check "stage description: names v2, the guardrail, the extra header lines, the URL pairs and the rollback" bash -c "for w in 'bdc-hpds-pheno-release/2' 'ALLOW_OPEN_STIGVARS_NOT_REMOVED (default false)' 'REFUSES to stage it' '# layout=partitioned' '# partitions=N' 'the same v2 prefix for both lines' 'a v2 prefix as source_dataset_s3_url with a v1 prefix' 'Rollback from v2' 'pheno-partitioned/datasets'; do grep -qF -- \"\$w\" '$T/import.desc' || { echo missing: \$w; exit 1; }; done"
 check "CFU description: names the URL rule and the open header check" bash -c "for w in 'v2 (partitioned) prefix' '# stigvars_removed=false' '# stigvars_override=true' 'ALLOW_OPEN_STIGVARS_NOT_REMOVED' '# layout=partitioned' '# stigvars_removed=true' 'no \"# stigvars_override\" line' 'A flat one (no layout line)'; do grep -qF -- \"\$w\" '$T/cfu.desc' || { echo missing: \$w; exit 1; }; done"
-check "stage description: names the removal case, the record checks, the manifest.tsv header and that no override is involved" bash -c "for w in 'open.stigvars_removed=true' 'without ALLOW_OPEN_STIGVARS_NOT_REMOVED and with no override' 'open.removal record' 'list_sha256' 'partitions_changed' 'concepts_removed_total' 'open.files' 'open/partitions/PARTITION/columnMeta.javabin' '# stigvars_removed=true' 'no override line' 'static/conceptsToRemove.txt'; do grep -qF -- \"\$w\" '$T/import.desc' || { echo missing: \$w; exit 1; }; done"
-check "stage job: the ALLOW_OPEN_STIGVARS_NOT_REMOVED parameter says it has no effect on a removal dataset" bash -c "python3 -I - '$IMPORT_XML' << 'PY'
-import sys, xml.etree.ElementTree as E
-r = E.parse(sys.argv[1]).getroot()
-b = [e for e in r.findall('.//hudson.model.BooleanParameterDefinition') if e.findtext('name') == 'ALLOW_OPEN_STIGVARS_NOT_REMOVED'][0]
-d = ' '.join(b.findtext('description').split())
-assert 'stigvars_removed is true' in d and 'no override line' in d
-PY"
 check "stage job: v2 adds no job step: the Groovy deploy step is the only SystemGroovy step (no new script to approve)" python3 -I - "$IMPORT_XML" << 'PY'
 import sys, xml.etree.ElementTree as E
 r = E.parse(sys.argv[1]).getroot()
@@ -3042,7 +3106,7 @@ check "COPY_PARALLEL=32 (v2): manifest.tsv is the last object written" bash -c "
 check "COPY_PARALLEL=32 (v2): the temporary profile file is gone" tmp_is_empty
 # the log: one whole line per entry, and the summary
 check "COPY_PARALLEL=32 (v2): one 'staging' line per entry (26), none twice, none cut" bash -c "test \$(grep -c '^staging .* -> .* ([0-9]* bytes)\$' '$T/out') = 26 && test -z \"\$(grep '^staging ' '$T/out' | sort | uniq -d)\" && test \$(grep -c '^staging ' '$T/out') = 26"
-check "COPY_PARALLEL=32 (v2): every line of the build output is a whole known line" bash -c "! grep -vE '^(staging .* -> .* \([0-9]+ bytes\)|auth: staging .*|auth: staged .*|Copied 26 files, [0-9]+ bytes, in [0-9]+ s \(COPY_PARALLEL=32\)|Staged auth from .*|Next: .*)\$' '$T/out'"
+check "COPY_PARALLEL=32 (v2): every line of the build output is a whole known line" bash -c "! grep -vE '^(staging .* -> .* \([0-9]+ bytes\)|auth: staging .*|auth: excluded [0-9]+ consent-zero \(c0\) partitions: .*|auth: staged .*|Copied 26 files, [0-9]+ bytes, in [0-9]+ s \(COPY_PARALLEL=32\)|Staged auth from .*|Next: .*)\$' '$T/out'"
 check "COPY_PARALLEL=32 (v2): the summary names the files and the bytes of the variant" grep -qE "^Copied 26 files, $(jq '[.variants.auth[].bytes] | add' "$DATASET2_DIR/manifest.json") bytes, in [0-9]+ s \(COPY_PARALLEL=32\)\$" "$T/out"
 check "COPY_PARALLEL=32 (v2): the summary comes before the Staged line" bash -c "test \$(grep -n '^Copied ' '$T/out' | cut -d: -f1) -lt \$(grep -n '^Staged auth' '$T/out' | cut -d: -f1)"
 # random copy times instead of one slow file
@@ -3121,7 +3185,7 @@ check "COPY_PARALLEL=8 failing copy: no manifest.tsv, no fence_mapping.json, ope
 check "COPY_PARALLEL=8 failing copy: the injected error text is shown" grep -q 'injected copy failure' "$T/err"
 check "COPY_PARALLEL=8 failing copy: the work directory holds no manifest.tsv rows (only the header)" test "$(grep -vc '^#' "$T/ws/dataset_work/manifest.tsv")" = 1
 check "COPY_PARALLEL=8 failing copy: the temporary profile file is gone" tmp_is_empty
-check "COPY_PARALLEL=8 failing copy: the output lines are whole lines" bash -c "! grep -vE '^(staging .* -> .* \([0-9]+ bytes\)|auth: staging .*)\$' '$T/out'"
+check "COPY_PARALLEL=8 failing copy: the output lines are whole lines" bash -c "! grep -vE '^(staging .* -> .* \([0-9]+ bytes\)|auth: staging .*|auth: excluded [0-9]+ consent-zero \(c0\) partitions: .*)\$' '$T/out'"
 # after the first failure no new copy starts
 reset_world
 make_dataset_v2 12
@@ -3232,7 +3296,6 @@ run_import both "$DATASET_URL"
 unset COPY_PARALLEL
 [ "$rc" != 0 ] && grep -q "unknown COPY_PARALLEL '65'" "$T/err" && ok "COPY_PARALLEL=65 is refused before any variant is looked at" || bad "COPY_PARALLEL=65 both (rc=$rc)"
 # the job text
-check "COPY_PARALLEL is described in the job description" bash -c "grep -qF 'COPY_PARALLEL (default 8, 1 to 64)' '$T/import.desc' && grep -qF 'byte-identical to the one of a run with 1' '$T/import.desc' && grep -qF 'The legacy .tar path ignores it' '$T/import.desc' && ! grep -qF 'one after the other (about 1,580' '$T/import.desc'"
 check "the stage job XML is well-formed" python3 -I -c 'import sys, xml.etree.ElementTree as E; E.parse(sys.argv[1])' "$IMPORT_XML"
 
 # ---- optional: how the per-file loop scales (V2_SCALE_TEST=1 bash import-hpds.test.sh): 789 partitions = 1,580 files per variant
