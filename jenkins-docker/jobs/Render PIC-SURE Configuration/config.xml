@@ -89,12 +89,12 @@ No secret reaches the console. Terraform masks the content of every env file tha
         </hudson.model.BooleanParameterDefinition>
         <hudson.model.BooleanParameterDefinition>
           <name>ROTATE_PICSURE_INTERNAL_TOKEN</name>
-          <description>Mint a new PICSURE_INTERNAL_TOKEN instead of reusing the rendered one. The dictionary and the query service check it, and auth HPDS and visualization present it, so this requires RENDER_DICTIONARY, RENDER_AUTH_HPDS, RENDER_QUERY and RENDER_VISUALIZATION all true, and all four must be redeployed afterwards. One value serves every stack: configs/picsure-dictionary/picsure-dictionary.env has no stack segment. Every other stack&apos;s auth HPDS, query service and visualization must then be rendered with ADOPT_PICSURE_INTERNAL_TOKEN and redeployed together with that stack&apos;s dictionary, or its PFB exports end in ERROR and its query service rejects visualization&apos;s /internal calls. Use the Rotate PIC-SURE Stack Secrets job with this box ticked; it does this stack&apos;s render and redeploys and names the follow-ups at the end.</description>
+          <description>Mint a new PICSURE_INTERNAL_TOKEN instead of reusing the rendered one. The dictionary and the query service check it, and auth HPDS and visualization present it, so this requires RENDER_DICTIONARY, RENDER_AUTH_HPDS, RENDER_QUERY and RENDER_VISUALIZATION all true, and all four must be redeployed afterwards. One value serves every stack: configs/picsure-dictionary/picsure-dictionary.env has no stack segment. Every other stack&apos;s auth HPDS, query service and visualization must then be rendered with ADOPT_PICSURE_INTERNAL_TOKEN and redeployed together with that stack&apos;s dictionary, or its PFB exports end in ERROR and its query service rejects visualization&apos;s /internal calls. Run each PIC-SURE HPDS Auth Deploy with that stack&apos;s current DATA_S3_OBJECT_KEY and GENOMIC_DATASET_S3_OBJECT_KEY, never with blank keys: a blank key makes the host fall back to the dataset it was provisioned with. Use the Rotate PIC-SURE Stack Secrets job with this box ticked; it does this stack&apos;s render and redeploys and names the follow-ups at the end.</description>
           <defaultValue>false</defaultValue>
         </hudson.model.BooleanParameterDefinition>
         <hudson.model.BooleanParameterDefinition>
           <name>ADOPT_PICSURE_INTERNAL_TOKEN</name>
-          <description>Take PICSURE_INTERNAL_TOKEN from the shared picsure-dictionary.env and overwrite this stack&apos;s selected copies with it, instead of aborting when they differ. Requires RENDER_AUTH_HPDS, RENDER_QUERY and RENDER_VISUALIZATION true for every copy that has to change, and each of those services must be redeployed afterwards. This is the follow-up for every other stack after a rotation. It cannot be combined with ROTATE_PICSURE_INTERNAL_TOKEN, and it aborts when the dictionary env holds no value to adopt.</description>
+          <description>Take PICSURE_INTERNAL_TOKEN from the shared picsure-dictionary.env and overwrite this stack&apos;s selected copies with it, instead of aborting when they differ. Requires RENDER_AUTH_HPDS, RENDER_QUERY and RENDER_VISUALIZATION true for every copy that has to change, and each of those services must be redeployed afterwards. Redeploy auth HPDS through PIC-SURE HPDS Auth Deploy with this stack&apos;s current DATA_S3_OBJECT_KEY and GENOMIC_DATASET_S3_OBJECT_KEY, never with blank keys. This is the follow-up for every other stack after a rotation. It cannot be combined with ROTATE_PICSURE_INTERNAL_TOKEN, and it aborts when the dictionary env holds no value to adopt.</description>
           <defaultValue>false</defaultValue>
         </hudson.model.BooleanParameterDefinition>
         <hudson.model.BooleanParameterDefinition>
@@ -879,6 +879,7 @@ if [ &quot;$resolve_internal_token&quot; = &quot;true&quot; ]; then
     echo &quot;Error: s3://${stack_s3_bucket}/${internal_token_dictionary_key} and the env files rendered for stack ${TARGET_STACK} hold different values for PICSURE_INTERNAL_TOKEN.&quot; &gt;&amp;2
     if [ -n &quot;$internal_token_dictionary_value&quot; ]; then
       echo &quot;The dictionary env serves every stack, so its value is the one to keep. Re-run this job with ADOPT_PICSURE_INTERNAL_TOKEN and all of these true, then redeploy each: ${internal_token_stack_flags}.&quot; &gt;&amp;2
+      echo &quot;Run PIC-SURE HPDS Auth Deploy with this stack&apos;s current DATA_S3_OBJECT_KEY and GENOMIC_DATASET_S3_OBJECT_KEY, never with blank keys: a blank key makes the host fall back to the dataset it was provisioned with.&quot; &gt;&amp;2
     else
       echo &quot;The dictionary env carries no value to adopt. Run the Rotate PIC-SURE Stack Secrets job with ROTATE_PICSURE_INTERNAL_TOKEN to put one value back.&quot; &gt;&amp;2
     fi
@@ -897,6 +898,7 @@ if [ &quot;$resolve_internal_token&quot; = &quot;true&quot; ]; then
     picsure_internal_token_origin=generated
     if [ &quot;$rotate_picsure_internal_token&quot; != &quot;true&quot; ]; then
       echo &quot;Warning: no rendered env file carried PICSURE_INTERNAL_TOKEN, so a new one was minted into the dictionary env that every stack shares. Redeploy the dictionary on every stack, and render and redeploy auth HPDS, the query service and visualization on every stack, before PFB exports and visualization&apos;s /internal calls to the query service can succeed.&quot; &gt;&amp;2
+      echo &quot;Warning: run each PIC-SURE HPDS Auth Deploy with that stack&apos;s current DATA_S3_OBJECT_KEY and GENOMIC_DATASET_S3_OBJECT_KEY, never with blank keys: a blank key makes the host fall back to the dataset it was provisioned with.&quot; &gt;&amp;2
     fi
   fi
 
