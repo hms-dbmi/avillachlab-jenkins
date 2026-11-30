@@ -1939,7 +1939,7 @@ PY
 }
 
 # add_global_v2: add the global partition to the fixture, listed in both the auth and the open variant (kind on every partition,
-# source.globals=global, source.global_partition loaded). V2_GLOBAL_NAME (default global) is its name: global or _global.
+# source.globals=global). V2_GLOBAL_NAME (default global) is its name: global or _global.
 add_global_v2() {
     local d="$DATASET2_DIR" f rel files="[]" g="${V2_GLOBAL_NAME:-global}"
     mkdir -p "$d/partitions/$g"
@@ -1957,8 +1957,7 @@ add_global_v2() {
         | .totals.partitions += 1 | .totals.rows += 1 | .totals.observations += 1
         | (.variants.auth, .variants.open) += [("allObservationsStore.javabin", "columnMeta.javabin") as $n
             | $byname[$n] + {src: ("partitions/" + $g + "/" + $n), dest: ("phenotypic/" + $g + "/" + $n)} | del(.name)]
-        | .source.globals = "global"
-        | .source.global_partition = {mode: "load", present: true, outcome: "loaded"}' "$d/manifest.json" > "$T/m2.json" && mv "$T/m2.json" "$d/manifest.json"
+        | .source.globals = "global"' "$d/manifest.json" > "$T/m2.json" && mv "$T/m2.json" "$d/manifest.json"
 }
 
 # add_removal_v2: turn the fixture into a dataset whose open variant has the stigmatized variables removed (open.stigvars_removed=true):
@@ -2755,7 +2754,6 @@ v2_accepts() { # <what> <variant> <override flag: true|""> <jq filter>
 }
 v2_accepts "the fixture as it is (global partition, kind global, source.globals global)" auth "" '.'
 v2_accepts "the open stage of the fixture" open true '.'
-v2_accepts "source.global_partition absent (the global partition is what counts)" auth "" 'del(.source.global_partition)'
 
 reset_world
 make_dataset_v2
@@ -2813,7 +2811,6 @@ v2_accepts "the global partition under its exact name (rename filter sanity)" au
 # exactly one global partition
 v2_refuses "no global partition (removed with its entries)" auth "" 'del(.partitions[] | select(.name == "global")) | .variants[] |= map(select(.dest | startswith("phenotypic/global/") | not)) | .totals.partitions -= 1'
 v2_refuses "no global partition (open run)" open true 'del(.partitions[] | select(.name == "global")) | .variants[] |= map(select(.dest | startswith("phenotypic/global/") | not)) | .totals.partitions -= 1'
-v2_refuses "no global partition and the global_partition record of an absent one" auth "" 'del(.partitions[] | select(.name == "global")) | .variants[] |= map(select(.dest | startswith("phenotypic/global/") | not)) | .source.global_partition = {mode: "load", present: false, outcome: "none"}'
 BOTH='.partitions += [.partitions[] | select(.name == "global") | .name = "_global"] | .variants[] |= . + [.[] | select(.dest | startswith("phenotypic/global/")) | .dest |= sub("phenotypic/global/"; "phenotypic/_global/")] | .partitions |= sort_by(.name)'
 v2_refuses "both global and _global in the manifest" auth "" "$BOTH"
 v2_refuses "both global and _global in the manifest (open run)" open true "$BOTH"
@@ -2830,19 +2827,9 @@ v2_refuses "the auth variant lacks the global entries" auth "" '.variants.auth |
 v2_refuses "the auth variant lacks one global entry" auth "" '.variants.auth |= map(select(.dest != "phenotypic/global/columnMeta.javabin"))'
 v2_refuses "the auth variant lists a global entry twice" auth "" '.variants.auth += [.variants.auth[] | select(.dest == "phenotypic/global/columnMeta.javabin")]'
 v2_refuses "the open variant lacks the global entries" open true '.variants.open |= map(select(.dest | startswith("phenotypic/global/") | not))'
-# source.global_partition, when present, still has to be consistent
-v2_refuses "source.global_partition is null" auth "" '.source.global_partition = null'
-v2_refuses "source.global_partition is not an object" auth "" '.source.global_partition = "none"'
-v2_refuses "source.global_partition without mode" auth "" '.source.global_partition = {present: true, outcome: "loaded"}'
-v2_refuses "source.global_partition without outcome" auth "" '.source.global_partition = {mode: "load", present: true}'
-v2_refuses "source.global_partition without present" auth "" '.source.global_partition = {mode: "load", outcome: "loaded"}'
-v2_refuses "source.global_partition with another key" auth "" '.source.global_partition = {mode: "load", present: true, outcome: "loaded", extra: 1}'
-v2_refuses "source.global_partition.present is not a boolean" auth "" '.source.global_partition = {mode: "load", present: "true", outcome: "loaded"}'
-v2_refuses "loaded with mode skip" auth "" '.source.global_partition = {mode: "skip", present: true, outcome: "loaded"}'
-v2_refuses "loaded with present false" auth "" '.source.global_partition = {mode: "load", present: false, outcome: "loaded"}'
-v2_refuses "a global partition with outcome none" auth "" '.source.global_partition = {mode: "skip", present: false, outcome: "none"}'
-v2_refuses "a global partition with outcome skipped" auth "" '.source.global_partition = {mode: "skip", present: true, outcome: "skipped"}'
-v2_refuses "a global partition with outcome notSelected" auth "" '.source.global_partition = {mode: "load", present: true, outcome: "notSelected"}'
+# source.global_partition is not part of the manifest any more: whatever it holds is ignored
+v2_accepts "source.global_partition with an old-style record is ignored" auth "" '.source.global_partition = {mode: "skip", present: false, outcome: "none"}'
+v2_accepts "source.global_partition with garbage is ignored" auth "" '.source.global_partition = "x"'
 # open variant only needs the override for open: auth next to a variants.open-less manifest is fine
 reset_world
 make_dataset_v2
@@ -2962,13 +2949,17 @@ run_import auth "$DATASET_URL2"
 [ "$rc" != 0 ] && grep -q 'REFUSED' "$T/err" && ok "c0: a c0 entry missing from the variant is still refused (validation runs on the full manifest)" || bad "c0 full validation (rc=$rc)"
 check "c0 full validation: no manifest.tsv" test ! -e "$STAGE/$AUTH_DIR/manifest.tsv"
 
-# only c0 study partitions: the global partition is always there and is staged alone
-reset_world
-V2_NAMES="phs000000.c0 phs999999.c0" make_dataset_v2
-run_import auth "$DATASET_URL2"
-[ "$rc" = 0 ] && ok "c0 only: the global partition is staged alone" || { bad "c0 only (rc=$rc)"; cat "$T/err"; }
-check "c0 only: # partitions=1, # excluded=c0:2, only the global partition is staged" bash -c "grep -qxF '# partitions=1' '$STAGE/$AUTH_DIR/manifest.tsv' && grep -qxF '# excluded=c0:2' '$STAGE/$AUTH_DIR/manifest.tsv' && test -f '$STAGE/$AUTH_DIR/phenotypic/global/columnMeta.javabin' && test \$(ls '$STAGE/$AUTH_DIR/phenotypic' | wc -l | tr -d ' ') = 1"
-check "c0 only: the console line was printed" grep -qxF "auth: excluded 2 consent-zero (c0) partitions: phs000000.c0,phs999999.c0" "$T/out"
+# only c0 study partitions: no study partition is left, the global partition alone is not a release, so both variants are refused
+for v in auth open; do
+    reset_world
+    V2_NAMES="phs000000.c0 phs999999.c0" make_dataset_v2
+    allow_flag
+    run_import "$v" "$DATASET_URL2"
+    no_allow_flag
+    [ "$rc" != 0 ] && grep -q "REFUSED: $v: every study partition of .* is a consent-zero (c0) partition" "$T/err" && ok "c0 only ($v): refused with a clear message" || { bad "c0 only ($v) (rc=$rc)"; cat "$T/err"; }
+    check "c0 only ($v): no manifest.tsv and nothing staged" bash -c "test ! -e '$STAGE/$AUTH_DIR/manifest.tsv' && test ! -e '$STAGE/$OPEN_DIR/manifest.tsv' && test ! -e '$STAGE/$AUTH_DIR' && test ! -e '$STAGE/$OPEN_DIR' && test \$(grep -c 'cp - ' '$FAKE_AWS_LOG') = 0"
+    check "c0 only ($v): the console line was still printed" grep -qxF "$v: excluded 2 consent-zero (c0) partitions: phs000000.c0,phs999999.c0" "$T/out"
+done
 
 # v1 (flat): unchanged, no # excluded= line
 reset_world

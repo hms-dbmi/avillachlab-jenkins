@@ -520,18 +520,9 @@ validate_manifest_v2() {
         and ([.partitions[].name] as $n | all($n[]; okname) and ($n | length) == ($n | unique | length))
         and all(.partitions[]; (kind == &quot;study&quot; or kind == &quot;global&quot;) and ((kind == &quot;global&quot;) == (.name == &quot;global&quot; or .name == &quot;_global&quot;)) and (((.name | ascii_downcase) == &quot;global&quot; or (.name | ascii_downcase) == &quot;_global&quot;) == (.name == &quot;global&quot; or .name == &quot;_global&quot;)))
         and (.source | .globals) as $globals
-        | (.source | if has(&quot;global_partition&quot;) then .global_partition else {mode: &quot;load&quot;, present: true, outcome: &quot;loaded&quot;} end) as $gp
         | ([.partitions[] | select(kind == &quot;global&quot;)] | length) as $nglobal
         | ($globals == &quot;global&quot;)
-        and ($gp | type == &quot;object&quot; and (keys == [&quot;mode&quot;, &quot;outcome&quot;, &quot;present&quot;])
-             and (.present | type == &quot;boolean&quot;)
-             and (if .outcome == &quot;loaded&quot; then .mode == &quot;load&quot; and .present
-                  elif .outcome == &quot;skipped&quot; then .mode == &quot;skip&quot; and .present
-                  elif .outcome == &quot;notSelected&quot; then .mode == &quot;load&quot; and .present
-                  elif .outcome == &quot;none&quot; then (.mode == &quot;skip&quot; or .mode == &quot;load&quot; or .mode == &quot;refuse&quot;) and (.present | not)
-                  else false end))
         and $nglobal == 1
-        and $gp.outcome == &quot;loaded&quot;
         and (.files | type == &quot;array&quot;)
         and all(.files[]; okfile)
         and all(.partitions[].files[]; okfile)
@@ -653,7 +644,8 @@ stage_dataset() {
         excluded_names=&quot;$(jq -r --arg v &quot;${variant}&quot; &quot;${jq_c0_def}&quot;&apos;[.variants[$v][] | select(c0) | .dest | split(&quot;/&quot;)[1]] | unique | join(&quot;,&quot;)&apos; &quot;${work}/manifest.json&quot;)&quot;
         excluded_count=&quot;$(jq -r --arg v &quot;${variant}&quot; &quot;${jq_c0_def}&quot;&apos;[.variants[$v][] | select(c0) | .dest | split(&quot;/&quot;)[1]] | unique | length&apos; &quot;${work}/manifest.json&quot;)&quot;
         echo &quot;${variant}: excluded ${excluded_count} consent-zero (c0) partitions: ${excluded_names}&quot;
-        [ &quot;${partitions}&quot; -gt 0 ] || refuse &quot;${variant}: every partition of ${source_url} is a consent-zero (c0) partition, which is never staged; nothing would be left to stage&quot;
+        study_left=&quot;$(jq -r &apos;[.partitions[] | select(.name != &quot;global&quot; and .name != &quot;_global&quot; and (.name | test(&quot;\\.c0$&quot;) | not))] | length&apos; &quot;${work}/manifest.json&quot;)&quot;
+        [ &quot;${study_left}&quot; -gt 0 ] || refuse &quot;${variant}: every study partition of ${source_url} is a consent-zero (c0) partition, which is never staged; nothing would be left to stage but the global partition&quot;
     fi
 
     {
