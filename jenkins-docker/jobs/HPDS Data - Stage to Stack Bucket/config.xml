@@ -102,7 +102,7 @@ rm -f staging_deploy.properties
 # manifest.tsv of a /2 variant: the header lines # layout=partitioned, # partitions=N and # excluded=c0:M, rows sorted by dest with a real
 # sha256. A /2 variant never stages a consent-zero partition (name ends in .c0): its entries are left out of the copies and of the rows
 # (encryption_key and metadata.json stay), the manifest is still validated whole, # partitions=N counts the staged partitions, and a
-# variant left with none is refused. v1 datasets and legacy tars are not affected.
+# variant with no study partition left is refused. v1 datasets and legacy tars are not affected.
 # data/&lt;auth key&gt;/fence_mapping.json is written by the auth variant only (a copy of its metadata.json); a missing one is restored from
 # the staged metadata.json when the auth variant is staged per file, and refused when it is staged as a legacy tar (restage it under a
 # new deploy key: commit a change to the source URL lines of build-spec.json, then run this job).
@@ -471,7 +471,7 @@ validate_manifest_v2() {
         def hex64: type == &quot;string&quot; and test(&quot;^[0-9a-f]{64}$&quot;);
         def okname: type == &quot;string&quot; and (. == &quot;global&quot; or . == &quot;_global&quot; or test(&quot;^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$&quot;));
         def okfile: (.bytes | type == &quot;number&quot; and . &gt;= 0 and . == floor) and (.sha256 | hex64);
-        def kind: if has(&quot;kind&quot;) then .kind else &quot;study&quot; end;
+        def kind: .kind;
         def isint: type == &quot;number&quot; and . &gt;= 0 and . == floor;
         def removed: (.open | type == &quot;object&quot;) and .open.stigvars_removed == true;
         def changed: select(.open_content_sha256 != .full_content_sha256);
@@ -645,7 +645,7 @@ stage_dataset() {
         excluded_count=&quot;$(jq -r --arg v &quot;${variant}&quot; &quot;${jq_c0_def}&quot;&apos;[.variants[$v][] | select(c0) | .dest | split(&quot;/&quot;)[1]] | unique | length&apos; &quot;${work}/manifest.json&quot;)&quot;
         echo &quot;${variant}: excluded ${excluded_count} consent-zero (c0) partitions: ${excluded_names}&quot;
         study_left=&quot;$(jq -r &apos;[.partitions[] | select(.name != &quot;global&quot; and .name != &quot;_global&quot; and (.name | test(&quot;\\.c0$&quot;) | not))] | length&apos; &quot;${work}/manifest.json&quot;)&quot;
-        [ &quot;${study_left}&quot; -gt 0 ] || refuse &quot;${variant}: every study partition of ${source_url} is a consent-zero (c0) partition, which is never staged; nothing would be left to stage but the global partition&quot;
+        [ &quot;${study_left}&quot; -gt 0 ] || refuse &quot;${variant}: no study partition left to stage in ${source_url}: every study partition is a consent-zero (c0) partition, which is never staged, or there is none; the global partition alone is not a release&quot;
     fi
 
     {

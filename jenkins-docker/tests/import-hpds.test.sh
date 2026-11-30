@@ -2788,7 +2788,8 @@ V2_GLOBAL_NAME=_global v2_accepts "the _global fixture, open" open true '.'
 
 # kind and name, in both directions
 v2_refuses "a partition named global with kind study" auth "" "$GP.kind = \"study\""
-v2_refuses "a partition named global without kind (reads as study)" auth "" "del($GP.kind)"
+v2_refuses "a partition named global without kind (kind is required)" auth "" "del($GP.kind)"
+v2_refuses "a study partition without kind (kind is required)" auth "" "del($SP.kind)"
 v2_refuses "a partition named global with kind null" auth "" "$GP.kind = null"
 V2_GLOBAL_NAME=_global v2_refuses "a partition named _global with kind study" auth "" '(.partitions[] | select(.name == "_global")).kind = "study"'
 v2_refuses "a study partition with kind global" auth "" "$SP.kind = \"global\""
@@ -2811,7 +2812,7 @@ v2_accepts "the global partition under its exact name (rename filter sanity)" au
 # exactly one global partition
 v2_refuses "no global partition (removed with its entries)" auth "" 'del(.partitions[] | select(.name == "global")) | .variants[] |= map(select(.dest | startswith("phenotypic/global/") | not)) | .totals.partitions -= 1'
 v2_refuses "no global partition (open run)" open true 'del(.partitions[] | select(.name == "global")) | .variants[] |= map(select(.dest | startswith("phenotypic/global/") | not)) | .totals.partitions -= 1'
-BOTH='.partitions += [.partitions[] | select(.name == "global") | .name = "_global"] | .variants[] |= . + [.[] | select(.dest | startswith("phenotypic/global/")) | .dest |= sub("phenotypic/global/"; "phenotypic/_global/")] | .partitions |= sort_by(.name)'
+BOTH='.partitions += [.partitions[] | select(.name == "global") | .name = "_global"] | .variants[] |= . + [.[] | select(.dest | startswith("phenotypic/global/")) | .dest |= sub("phenotypic/global/"; "phenotypic/_global/") | .src |= sub("partitions/global/"; "partitions/_global/")] | .partitions |= sort_by(.name)'
 v2_refuses "both global and _global in the manifest" auth "" "$BOTH"
 v2_refuses "both global and _global in the manifest (open run)" open true "$BOTH"
 # source.globals is global and nothing else
@@ -2956,10 +2957,20 @@ for v in auth open; do
     allow_flag
     run_import "$v" "$DATASET_URL2"
     no_allow_flag
-    [ "$rc" != 0 ] && grep -q "REFUSED: $v: every study partition of .* is a consent-zero (c0) partition" "$T/err" && ok "c0 only ($v): refused with a clear message" || { bad "c0 only ($v) (rc=$rc)"; cat "$T/err"; }
+    [ "$rc" != 0 ] && grep -q "REFUSED: $v: no study partition left to stage in .*every study partition is a consent-zero (c0) partition" "$T/err" && ok "c0 only ($v): refused with a clear message" || { bad "c0 only ($v) (rc=$rc)"; cat "$T/err"; }
     check "c0 only ($v): no manifest.tsv and nothing staged" bash -c "test ! -e '$STAGE/$AUTH_DIR/manifest.tsv' && test ! -e '$STAGE/$OPEN_DIR/manifest.tsv' && test ! -e '$STAGE/$AUTH_DIR' && test ! -e '$STAGE/$OPEN_DIR' && test \$(grep -c 'cp - ' '$FAKE_AWS_LOG') = 0"
     check "c0 only ($v): the console line was still printed" grep -qxF "$v: excluded 2 consent-zero (c0) partitions: phs000000.c0,phs999999.c0" "$T/out"
 done
+
+# a release with the global partition only (no study partition at all) is refused the same way
+v2_refuses "only the global partition, no study partition" auth "" '.partitions |= map(select(.kind == "global")) | .variants[] |= map(select((.dest | startswith("phenotypic/") | not) or (.dest | startswith("phenotypic/global/")))) | .totals.partitions = 1' "no study partition left to stage"
+
+# a study partition whose name merely contains global is a study partition: staged, and it counts as the study partition that is left
+reset_world
+V2_NAMES="phs000000.c0 globalx.c1" make_dataset_v2
+run_import auth "$DATASET_URL2"
+[ "$rc" = 0 ] && ok "c0 with a study partition named globalx.c1: staged" || { bad "c0 globalx (rc=$rc)"; cat "$T/err"; }
+check "c0 globalx: # partitions=2 (globalx.c1 and the global partition), # excluded=c0:1, both staged, c0 not" bash -c "grep -qxF '# partitions=2' '$STAGE/$AUTH_DIR/manifest.tsv' && grep -qxF '# excluded=c0:1' '$STAGE/$AUTH_DIR/manifest.tsv' && test -f '$STAGE/$AUTH_DIR/phenotypic/globalx.c1/columnMeta.javabin' && test -f '$STAGE/$AUTH_DIR/phenotypic/global/columnMeta.javabin' && test ! -e '$STAGE/$AUTH_DIR/phenotypic/phs000000.c0'"
 
 # v1 (flat): unchanged, no # excluded= line
 reset_world
