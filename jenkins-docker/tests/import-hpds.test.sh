@@ -1934,37 +1934,36 @@ m = {
 with open(os.path.join(d, "manifest.json"), "w") as fh:
     json.dump(m, fh)
 PY
-    [ -z "${V2_GLOBAL:-}" ] || add_global_v2
+    add_global_v2
     [ -z "${V2_REMOVED:-}" ] || add_removal_v2
 }
 
-# add_global_v2: turn the fixture into one with a global partition that only the open variant lists (a manifest of the current shape:
-# kind on every partition, source.globals=both, source.global_partition loaded). The fixture without it is a manifest written before
-# kind, source.globals and source.global_partition existed.
+# add_global_v2: add the global partition to the fixture, listed in both the auth and the open variant (kind on every partition,
+# source.globals=global, source.global_partition loaded). V2_GLOBAL_NAME (default global) is its name: global or _global.
 add_global_v2() {
-    local d="$DATASET2_DIR" f rel files="[]"
-    mkdir -p "$d/partitions/global"
+    local d="$DATASET2_DIR" f rel files="[]" g="${V2_GLOBAL_NAME:-global}"
+    mkdir -p "$d/partitions/$g"
     for f in allObservationsStore.javabin columnMeta.javabin columnMeta.csv; do
-        printf 'G-%s' "$f" > "$d/partitions/global/$f"
-        rel="partitions/global/$f"
+        printf 'G-%s' "$f" > "$d/partitions/$g/$f"
+        rel="partitions/$g/$f"
         files="$(jq -c --arg n "$f" --arg b "$(wc -c < "$d/$rel" | tr -d ' ')" --arg s "$(sha "$d/$rel")" --arg e "\"etag-$rel\"" \
             '. + [{name: $n, bytes: ($b | tonumber), sha256: $s, etag: $e}]' <<< "$files")"
     done
-    jq --argjson f "$files" '
+    jq --argjson f "$files" --arg g "$g" '
         ($f | map({key: .name, value: .}) | from_entries) as $byname
         | .partitions |= map(.kind //= "study")
-        | .partitions += [{name: "global", kind: "global", rows: 1, observations: 1, concepts: 1, files: $f}]
+        | .partitions += [{name: $g, kind: "global", rows: 1, observations: 1, concepts: 1, files: $f}]
         | .partitions |= sort_by(.name)
         | .totals.partitions += 1 | .totals.rows += 1 | .totals.observations += 1
-        | .variants.open += [("allObservationsStore.javabin", "columnMeta.javabin") as $n
-            | $byname[$n] + {src: ("partitions/global/" + $n), dest: ("phenotypic/global/" + $n)} | del(.name)]
-        | .source.globals = "both"
+        | (.variants.auth, .variants.open) += [("allObservationsStore.javabin", "columnMeta.javabin") as $n
+            | $byname[$n] + {src: ("partitions/" + $g + "/" + $n), dest: ("phenotypic/" + $g + "/" + $n)} | del(.name)]
+        | .source.globals = "global"
         | .source.global_partition = {mode: "load", present: true, outcome: "loaded"}' "$d/manifest.json" > "$T/m2.json" && mv "$T/m2.json" "$d/manifest.json"
 }
 
 # add_removal_v2: turn the fixture into a dataset whose open variant has the stigmatized variables removed (open.stigvars_removed=true):
-# the first two partitions by name are changed (global comes first when the fixture has it), the others are unchanged. The digests are
-# synthetic. static/conceptsToRemove.txt is in files[], open/partitions/<p>/columnMeta.javabin objects exist for the changed
+# the first two study partitions by name are changed (the global partition too with V2_REMOVED_GLOBAL), the others are unchanged. The
+# digests are synthetic. static/conceptsToRemove.txt is in files[], open/partitions/<p>/columnMeta.javabin objects exist for the changed
 # partitions only, and variants.open serves them for those partitions.
 add_removal_v2() {
     local d="$DATASET2_DIR"
@@ -1980,7 +1979,9 @@ def entry(rel, **extra):
     e.update(extra)
     return e
 names = [p["name"] for p in m["partitions"]]
-changed = names[:2]
+changed = [p["name"] for p in m["partitions"] if p["kind"] == "study"][:2]
+if os.environ.get("V2_REMOVED_GLOBAL"):
+    changed += [p["name"] for p in m["partitions"] if p["kind"] == "global"]
 lst = entry("static/conceptsToRemove.txt")
 m["files"].append(dict(src="static/conceptsToRemove.txt", **lst))
 rparts, ofiles = [], []
@@ -2033,13 +2034,13 @@ M2="$STAGE/$AUTH_DIR/manifest.tsv"
 check "v2 manifest.tsv magic line is still bdc-hpds-deploy/1" test "$(sed -n 1p "$M2")" = "# bdc-hpds-deploy/1"
 check "v2 manifest.tsv variant line" tsv_header_has "$M2" "# variant=auth"
 check "v2 manifest.tsv has # layout=partitioned" tsv_header_has "$M2" "# layout=partitioned"
-check "v2 manifest.tsv has # partitions=3" tsv_header_has "$M2" "# partitions=3"
+check "v2 manifest.tsv has # partitions=4" tsv_header_has "$M2" "# partitions=4"
 check "v2 manifest.tsv has the dataset_id, source and manifest_sha256 lines" bash -c "grep -qxF '# dataset_id=$DATASET_ID2' '$M2' && grep -qxF '# source=$DATASET_URL2' '$M2' && grep -qxF '# manifest_sha256=$(sha "$DATASET2_DIR/manifest.json")' '$M2'"
 check "v2 auth manifest.tsv has no stigvars lines" test "$(grep -c stigvars "$M2")" = 0
 check "v2 manifest.tsv: header is 8 comment lines (the # excluded= line included) then the column header" test "$(grep -c '^#' "$M2")" = 8 -a "$(grep -v '^#' "$M2" | head -1)" = "$(printf 'dest\tbytes\tsha256\tetag\tsrc')"
-check "v2 manifest.tsv: one row per variant entry (8 = key + metadata + 2 per partition), counted after the column header" test "$(tsv_rows "$M2" | wc -l | tr -d ' ')" = 8 -a "$(jq '.variants.auth | length' "$DATASET2_DIR/manifest.json")" = 8
+check "v2 manifest.tsv: one row per variant entry (10 = key + metadata + 2 per partition, the global partition included), counted after the column header" test "$(tsv_rows "$M2" | wc -l | tr -d ' ')" = 10 -a "$(jq '.variants.auth | length' "$DATASET2_DIR/manifest.json")" = 10
 check "v2 manifest.tsv: the rows are sorted by dest" bash -c "tsv_rows() { grep -v '^#' '$M2' | tail -n +2; }; tsv_rows | cut -f1 | LC_ALL=C sort -c"
-check "v2 manifest.tsv: the sha256 column is a real digest in every row (never -)" test "$(tsv_rows "$M2" | cut -f3 | grep -cE '^[0-9a-f]{64}$')" = 8
+check "v2 manifest.tsv: the sha256 column is a real digest in every row (never -)" test "$(tsv_rows "$M2" | cut -f3 | grep -cE '^[0-9a-f]{64}$')" = 10
 check "v2 manifest.tsv: a nested row has dest, bytes, sha256, etag and src" grep -qxF "$(printf 'phenotypic/phs000000.c1/columnMeta.javabin\t%s\t%s\t"etag-partitions/phs000000.c1/columnMeta.javabin"\tpartitions/phs000000.c1/columnMeta.javabin' "$(wc -c < "$DATASET2_DIR/partitions/phs000000.c1/columnMeta.javabin" | tr -d ' ')" "$(sha "$DATASET2_DIR/partitions/phs000000.c1/columnMeta.javabin")")" "$M2"
 check "v2 nested files are byte-identical to the partition files" cmp "$STAGE/$AUTH_DIR/phenotypic/phs999999.c1/allObservationsStore.javabin" "$DATASET2_DIR/partitions/phs999999.c1/allObservationsStore.javabin"
 check "v2 columnMeta.csv is not staged" test "$(find "$STAGE" -name columnMeta.csv | wc -l | tr -d ' ')" = 0
@@ -2047,10 +2048,10 @@ check "v2 fence_mapping.json is the static metadata.json (from the dataset's met
 check "v2: the written manifest.tsv rows equal the variant entries (dest and src)" bash -c "diff <(jq -r '.variants.auth | sort_by(.dest)[] | [.dest, .src] | @tsv' '$DATASET2_DIR/manifest.json') <(grep -v '^#' '$M2' | tail -n +2 | cut -f1,5)"
 check "v2: manifest.tsv is the last object written" bash -c "grep -E 'aws s3 cp (-|dataset_work/manifest.tsv) s3://' '$FAKE_AWS_LOG' | tail -1 | grep -q '/$AUTH_DIR/manifest.tsv'"
 check "v2: every copy into the stack bucket uses --sse AES256" test "$(grep -E 'aws s3 cp [^ ]+ s3://' "$FAKE_AWS_LOG" | grep -vc -- '--sse AES256')" = 0
-check "v2: every stream got exactly --expected-size bytes, and every v2 copy was a stream (8 files + fence_mapping.json)" test "$(grep -c '^stream ' "$FAKE_AWS_IDENTITY_LOG")" = 9
+check "v2: every stream got exactly --expected-size bytes, and every v2 copy was a stream (10 files + fence_mapping.json)" test "$(grep -c '^stream ' "$FAKE_AWS_IDENTITY_LOG")" = 11
 check "v2: streams are consistent with --expected-size" streams_consistent
 check "v2: source reads ran as the source role, writes as the instance role, nothing leaked" test "$(count_without "$SRC_READ" "$SRC_ID")" = 0 -a "$(count_without "$DEST_WRITE" "$INST_ID")" = 0 -a "$(grep -c '^ident=leak' "$FAKE_AWS_IDENTITY_LOG")" = 0
-check "v2: the byte check (head-object) ran for every file and fence_mapping.json" test "$(grep -c 's3api head-object' "$FAKE_AWS_LOG")" = 9
+check "v2: the byte check (head-object) ran for every file and fence_mapping.json" test "$(grep -c 's3api head-object' "$FAKE_AWS_LOG")" = 11
 check "v2 auth prints no banner and writes no stigvars lines" bash -c "! grep -qF '$V2_OPEN_NOTE' '$T/out' && ! grep -q stigvars '$M2'"
 run_import_in_repo auth
 check "v2: a second run skips the staged variant" grep -q 'already staged, skipping' "$T/out"
@@ -2061,10 +2062,10 @@ make_dataset_v2 12
 run_import auth "$DATASET_URL2"
 [ "$rc" = 0 ] && ok "v2 with 12 partitions: auth staging exits 0" || { bad "v2 12 partitions (rc=$rc)"; cat "$T/err"; }
 M2="$STAGE/$AUTH_DIR/manifest.tsv"
-check "v2 12 partitions: # partitions=12 (distinct <p>)" tsv_header_has "$M2" "# partitions=12"
-check "v2 12 partitions: 26 rows = key + metadata + 2 x 12" test "$(tsv_rows "$M2" | wc -l | tr -d ' ')" = 26
-check "v2 12 partitions: the old fixed 'tail -n +7' count would be wrong (it would count the extra header lines as rows)" test "$(tail -n +7 "$M2" | wc -l | tr -d ' ')" = 29
-check "v2 12 partitions: no row is a header line and no header line is a row" test "$(grep -c '^#' "$M2")" = 8 -a "$(grep -v '^#' "$M2" | wc -l | tr -d ' ')" = 27
+check "v2 12 partitions: # partitions=13 (distinct <p>, the global partition included)" tsv_header_has "$M2" "# partitions=13"
+check "v2 12 partitions: 28 rows = key + metadata + 2 x 13" test "$(tsv_rows "$M2" | wc -l | tr -d ' ')" = 28
+check "v2 12 partitions: the old fixed 'tail -n +7' count would be wrong (it would count the extra header lines as rows)" test "$(tail -n +7 "$M2" | wc -l | tr -d ' ')" = 31
+check "v2 12 partitions: no row is a header line and no header line is a row" test "$(grep -c '^#' "$M2")" = 8 -a "$(grep -v '^#' "$M2" | wc -l | tr -d ' ')" = 29
 # the row-count guard still holds for v2: a loop cut short must not publish a manifest.tsv
 reset_world
 make_dataset_v2
@@ -2113,10 +2114,10 @@ no_allow_flag
 OM2="$STAGE/$OPEN_DIR/manifest.tsv"
 want_files="$( (jq -r '.variants.open[].dest' "$DATASET2_DIR/manifest.json"; echo manifest.tsv) | sort | tr '\n' ' ')"
 [ "$(stage_files $OPEN_DIR)" = "$want_files" ] && ok "v2 open layout equals the auth layout: nested partitions, no conceptsToRemove.txt" || bad "v2 open layout: $(stage_files $OPEN_DIR)"
-check "v2 open manifest.tsv: variant, layout and partitions lines" bash -c "grep -qxF '# variant=open' '$OM2' && grep -qxF '# layout=partitioned' '$OM2' && grep -qxF '# partitions=3' '$OM2'"
+check "v2 open manifest.tsv: variant, layout and partitions lines" bash -c "grep -qxF '# variant=open' '$OM2' && grep -qxF '# layout=partitioned' '$OM2' && grep -qxF '# partitions=4' '$OM2'"
 check "v2 open manifest.tsv has # stigvars_removed=false and # stigvars_override=true" bash -c "grep -qxF '# stigvars_removed=false' '$OM2' && grep -qxF '# stigvars_override=true' '$OM2'"
 check "v2 open manifest.tsv with the override: every # line is before the column header (none among the rows)" test "$(awk '/^#/ && body { n++ } !/^#/ { body = 1 } END { print n + 0 }' "$OM2")" = 0
-check "v2 open manifest.tsv: 10 comment lines, 8 rows counted after the column header" test "$(grep -c '^#' "$OM2")" = 10 -a "$(tsv_rows "$OM2" | wc -l | tr -d ' ')" = 8
+check "v2 open manifest.tsv: 10 comment lines, 10 rows counted after the column header" test "$(grep -c '^#' "$OM2")" = 10 -a "$(tsv_rows "$OM2" | wc -l | tr -d ' ')" = 10
 check "v2 open: the open prefix carries the full per-partition columnMeta.javabin" cmp "$STAGE/$OPEN_DIR/phenotypic/phs000000.c1/columnMeta.javabin" "$DATASET2_DIR/partitions/phs000000.c1/columnMeta.javabin"
 check "v2 open: a loud banner is printed" bash -c "grep -qF '$V2_OPEN_NOTE' '$T/out' && grep -q '^\*\*\*\*' '$T/out' && grep -qF 'FULL per-partition columnMeta' '$T/out'"
 check "v2 open staging writes no fence_mapping.json" test ! -e "$STAGE/fence_mapping.json"
@@ -2465,13 +2466,13 @@ v2_refuses "variants is empty" auth "" '.variants = {}'
 v2_refuses "variants.auth is not an array" auth "" '.variants.auth = {}'
 
 # ---- open with the stigmatized variables removed (open.stigvars_removed=true): staged without the override, the whole removal record
-# is checked first (rules 4, 7, 8, 9 and 11 of the deploy-side subset). V2_REMOVED=1 builds the fixture: three partitions, the first two
-# by name changed (open/partitions/<p>/columnMeta.javabin), the third unchanged; V2_GLOBAL=1 V2_REMOVED=1 adds a global partition
-# that is changed too. Only the placeholder accessions and synthetic digests.
+# is checked first (rules 4, 7, 8, 9 and 11 of the deploy-side subset). V2_REMOVED=1 builds the fixture: three study partitions and the
+# global partition, the first two study partitions by name changed (open/partitions/<p>/columnMeta.javabin), the third and the global
+# partition unchanged; V2_REMOVED_GLOBAL=1 makes the global partition changed too. Only the placeholder accessions and synthetic digests.
 V2_RM_NOTE='STIGMATIZED VARIABLES NOT REMOVED'
 reset_world
 V2_REMOVED=1 make_dataset_v2
-check "removal fixture: stigvars_removed true, a removal record for every partition, 2 changed of 3" jq -e '.open.stigvars_removed == true and (.open.removal.partitions | length) == 3 and .open.removal.partitions_changed == 2 and (.open.files | length) == 2' "$DATASET2_DIR/manifest.json"
+check "removal fixture: stigvars_removed true, a removal record for every partition, 2 changed of 4" jq -e '.open.stigvars_removed == true and (.open.removal.partitions | length) == 4 and .open.removal.partitions_changed == 2 and (.open.files | length) == 2' "$DATASET2_DIR/manifest.json"
 check "removal fixture: conceptsToRemove.txt is in files[] and is not a variant dest" jq -e '([.files[] | select(.src == "static/conceptsToRemove.txt")] | length) == 1 and ([.variants[][] | select(.dest | test("conceptsToRemove"))] | length) == 0' "$DATASET2_DIR/manifest.json"
 check "removal fixture: the changed partitions serve open/ srcs in variants.open, auth keeps the full columnMeta" jq -e '([.variants.open[] | select(.src | startswith("open/"))] | length) == 2 and ([.variants.auth[] | select(.src | startswith("open/"))] | length) == 0' "$DATASET2_DIR/manifest.json"
 
@@ -2482,16 +2483,16 @@ RM_OM="$STAGE/$OPEN_DIR/manifest.tsv"
 want_files="$( (jq -r '.variants.open[].dest' "$DATASET2_DIR/manifest.json"; echo manifest.tsv) | sort | tr '\n' ' ')"
 [ "$(stage_files $OPEN_DIR)" = "$want_files" ] && ok "removal: the open layout is the open set (nested partitions, no conceptsToRemove.txt, no open/ directory)" || bad "removal: open layout: $(stage_files $OPEN_DIR)"
 check "removal: manifest.tsv has # stigvars_removed=true and no override line, nor any other stigvars line" bash -c "grep -qxF '# stigvars_removed=true' '$RM_OM' && test \$(grep -c stigvars '$RM_OM') = 1 && ! grep -q 'stigvars_override' '$RM_OM'"
-check "removal: manifest.tsv header: variant, layout, partitions and manifest_sha256" bash -c "grep -qxF '# variant=open' '$RM_OM' && grep -qxF '# layout=partitioned' '$RM_OM' && grep -qxF '# partitions=3' '$RM_OM' && grep -qxF '# manifest_sha256=$(sha "$DATASET2_DIR/manifest.json")' '$RM_OM'"
+check "removal: manifest.tsv header: variant, layout, partitions and manifest_sha256" bash -c "grep -qxF '# variant=open' '$RM_OM' && grep -qxF '# layout=partitioned' '$RM_OM' && grep -qxF '# partitions=4' '$RM_OM' && grep -qxF '# manifest_sha256=$(sha "$DATASET2_DIR/manifest.json")' '$RM_OM'"
 check "removal: every # line of manifest.tsv is before the column header (none among the rows)" test "$(awk '/^#/ && body { n++ } !/^#/ { body = 1 } END { print n + 0 }' "$RM_OM")" = 0
-check "removal: manifest.tsv has 9 comment lines and 8 rows counted after the column header" test "$(grep -c '^#' "$RM_OM")" = 9 -a "$(tsv_rows "$RM_OM" | wc -l | tr -d ' ')" = 8
+check "removal: manifest.tsv has 9 comment lines and 10 rows counted after the column header" test "$(grep -c '^#' "$RM_OM")" = 9 -a "$(tsv_rows "$RM_OM" | wc -l | tr -d ' ')" = 10
 check "removal: the rows of the two changed partitions show the open/partitions/<p>/columnMeta.javabin src" bash -c "test \$(grep -v '^#' '$RM_OM' | tail -n +2 | cut -f5 | grep -c '^open/partitions/.*/columnMeta.javabin\$') = 2 && grep -v '^#' '$RM_OM' | tail -n +2 | cut -f1,5 | grep -qxF \"\$(printf 'phenotypic/phs000000.c1/columnMeta.javabin\topen/partitions/phs000000.c1/columnMeta.javabin')\""
 check "removal: the row of the unchanged partition shows the partitions/ src" bash -c "grep -v '^#' '$RM_OM' | tail -n +2 | cut -f1,5 | grep -qxF \"\$(printf 'phenotypic/phs999999.c1/columnMeta.javabin\tpartitions/phs999999.c1/columnMeta.javabin')\""
 check "removal: the rows equal the variant entries (dest, bytes, sha256, etag, src), sorted by dest" bash -c "diff <(jq -r '.variants.open | sort_by(.dest)[] | [.dest, (.bytes | tostring), .sha256, .etag, .src] | @tsv' '$DATASET2_DIR/manifest.json') <(grep -v '^#' '$RM_OM' | tail -n +2)"
 check "removal: a changed partition's staged columnMeta.javabin is the open/ object, byte for byte" bash -c "cmp '$STAGE/$OPEN_DIR/phenotypic/phs000000.c1/columnMeta.javabin' '$DATASET2_DIR/open/partitions/phs000000.c1/columnMeta.javabin' && cmp '$STAGE/$OPEN_DIR/phenotypic/phs123456.c1/columnMeta.javabin' '$DATASET2_DIR/open/partitions/phs123456.c1/columnMeta.javabin' && ! cmp -s '$STAGE/$OPEN_DIR/phenotypic/phs000000.c1/columnMeta.javabin' '$DATASET2_DIR/partitions/phs000000.c1/columnMeta.javabin'"
 check "removal: the unchanged partition's staged columnMeta.javabin is the full one" cmp "$STAGE/$OPEN_DIR/phenotypic/phs999999.c1/columnMeta.javabin" "$DATASET2_DIR/partitions/phs999999.c1/columnMeta.javabin"
 check "removal: the open/ objects were read from the source with the source role, as every copy" test "$(grep -c "^ident=source.* aws s3 cp s3://$SRC_BUCKET/data/hpds/pheno-partitioned/datasets/$DATASET_ID2/open/partitions/" "$FAKE_AWS_IDENTITY_LOG")" = 2
-check "removal: every copy was byte-checked (8 files, 8 head-object calls)" test "$(grep -c 's3api head-object' "$FAKE_AWS_LOG")" = 8
+check "removal: every copy was byte-checked (10 files, 10 head-object calls)" test "$(grep -c 's3api head-object' "$FAKE_AWS_LOG")" = 10
 check "removal: no override banner, no mention of the override" bash -c "! grep -q '$V2_RM_NOTE' '$T/out' && ! grep -q 'ALLOW_OPEN_STIGVARS_NOT_REMOVED' '$T/out' && ! grep -q '^\*\*\*\*' '$T/out'"
 check "removal: open staging writes no fence_mapping.json and no conceptsToRemove.txt object" bash -c "test ! -e '$STAGE/fence_mapping.json' && test \$(find '$STAGE' -name 'conceptsToRemove*' | wc -l | tr -d ' ') = 0"
 check "removal: manifest.tsv is the last object written" bash -c "grep -E 'aws s3 cp (-|dataset_work/manifest.tsv) s3://' '$FAKE_AWS_LOG' | tail -1 | grep -q '/$OPEN_DIR/manifest.tsv'"
@@ -2666,13 +2667,13 @@ v2_refuses "open.stigvars_removed false with static/conceptsToRemove.txt in file
 
 # a global partition is changed too (the same full list goes to every partition, global included)
 reset_world
-V2_GLOBAL=1 V2_REMOVED=1 make_dataset_v2
+V2_REMOVED_GLOBAL=1 V2_REMOVED=1 make_dataset_v2
 check "removal + global fixture: global is changed, in removal.partitions and in open.files, and served from open/" jq -e '([.open.removal.partitions[] | select(.name == "global" and .concepts_removed > 0)] | length) == 1 and ([.open.files[] | select(.src == "open/partitions/global/columnMeta.javabin")] | length) == 1 and ([.variants.open[] | select(.dest == "phenotypic/global/columnMeta.javabin" and .src == "open/partitions/global/columnMeta.javabin")] | length) == 1' "$DATASET2_DIR/manifest.json"
 run_import both "$DATASET_URL2"
 [ "$rc" = 0 ] && ok "removal + global: both stages with no flag" || { bad "removal + global (rc=$rc)"; cat "$T/err"; }
-check "removal + global: open has the removed global columnMeta, auth has no global" bash -c "cmp '$STAGE/$OPEN_DIR/phenotypic/global/columnMeta.javabin' '$DATASET2_DIR/open/partitions/global/columnMeta.javabin' && test ! -e '$STAGE/$AUTH_DIR/phenotypic/global' && grep -qxF '# partitions=4' '$STAGE/$OPEN_DIR/manifest.tsv' && grep -qxF '# stigvars_removed=true' '$STAGE/$OPEN_DIR/manifest.tsv'"
-V2_GLOBAL=1 V2_REMOVED=1 v2_refuses "removal + global: removal.partitions lacks the global partition" open "" '.open.removal.partitions |= map(select(.name != "global"))'
-V2_GLOBAL=1 V2_REMOVED=1 v2_refuses "removal + global: the global partition serves the full columnMeta though it is changed" open "" '(.variants.open[] | select(.dest == "phenotypic/global/columnMeta.javabin") | .src) = "partitions/global/columnMeta.javabin"'
+check "removal + global: open has the removed global columnMeta, auth has the full one" bash -c "cmp '$STAGE/$OPEN_DIR/phenotypic/global/columnMeta.javabin' '$DATASET2_DIR/open/partitions/global/columnMeta.javabin' && cmp '$STAGE/$AUTH_DIR/phenotypic/global/columnMeta.javabin' '$DATASET2_DIR/partitions/global/columnMeta.javabin' && grep -qxF '# partitions=4' '$STAGE/$AUTH_DIR/manifest.tsv' && grep -qxF '# partitions=4' '$STAGE/$OPEN_DIR/manifest.tsv' && grep -qxF '# stigvars_removed=true' '$STAGE/$OPEN_DIR/manifest.tsv'"
+V2_REMOVED_GLOBAL=1 V2_REMOVED=1 v2_refuses "removal + global: removal.partitions lacks the global partition" open "" '.open.removal.partitions |= map(select(.name != "global"))'
+V2_REMOVED_GLOBAL=1 V2_REMOVED=1 v2_refuses "removal + global: the global partition serves the full columnMeta though it is changed" open "" '(.variants.open[] | select(.dest == "phenotypic/global/columnMeta.javabin") | .src) = "partitions/global/columnMeta.javabin"'
 reset_world
 make_dataset_v2
 
@@ -2695,15 +2696,15 @@ multidoc_refuses() { # <what> <url> <dir of the dataset> <file with the manifest
         head -3 "$T/err"
     fi
 }
-# v2: a leading document without a schema (so the schema read still sees the valid one) that lists global entries in the auth variant
+# v2: a leading document without a schema (so the schema read still sees the valid one) that lists the global entries twice in the auth variant
 reset_world
 make_dataset_v2
 cp "$DATASET2_DIR/manifest.json" "$T/valid2.json"
-V2_GLOBAL=1 make_dataset_v2
+make_dataset_v2
 jq '.schema = null | .variants.auth += [.variants.open[] | select(.dest | startswith("phenotypic/global/"))]' "$DATASET2_DIR/manifest.json" > "$T/lead2.json"
-check "multi-document fixture: the leading document lists the global entries in auth, the global files exist in the source" bash -c "test \$(jq '[.variants.auth[] | select(.src | startswith(\"partitions/global/\"))] | length' '$T/lead2.json') = 2 && test -f '$DATASET2_DIR/partitions/global/columnMeta.javabin'"
+check "multi-document fixture: the leading document lists the global entries twice in auth, the global files exist in the source" bash -c "test \$(jq '[.variants.auth[] | select(.src | startswith(\"partitions/global/\"))] | length' '$T/lead2.json') = 4 && test -f '$DATASET2_DIR/partitions/global/columnMeta.javabin'"
 cat "$T/lead2.json" "$T/valid2.json" > "$T/multi2.json"
-multidoc_refuses "v2, a leading document listing global auth entries before the valid one" "$DATASET_URL2" "$DATASET2_DIR" "$T/multi2.json" auth
+multidoc_refuses "v2, a leading document listing the global auth entries twice before the valid one" "$DATASET_URL2" "$DATASET2_DIR" "$T/multi2.json" auth
 multidoc_refuses "v2 both, the same manifest" "$DATASET_URL2" "$DATASET2_DIR" "$T/multi2.json" both
 cat "$T/valid2.json" "$T/valid2.json" > "$T/multi2.json"
 multidoc_refuses "v2, the valid document twice" "$DATASET_URL2" "$DATASET2_DIR" "$T/multi2.json" auth
@@ -2737,14 +2738,11 @@ run_import auth "$DATASET_URL"
 reset_world
 make_dataset_v2
 
-# ---- partition kind and the global partition (rule 12): a manifest written before kind, source.globals and source.global_partition
-# existed (the plain fixture) reads as kind study, globals split, no global partition and stays valid.
-# V2_GLOBAL=1 builds a fixture with a global partition that only the open variant lists.
+# ---- the global partition: the manifest has exactly one, named global or _global, kind global, listed in the auth and the open variant.
+# The fixture (make_dataset_v2) has it; V2_GLOBAL_NAME=_global names it _global.
 GP='(.partitions[] | select(.name == "global"))'
 SP='(.partitions[] | select(.name == "phs000000.c1"))'
-# jq prefix of a manifest of the current shape without a global partition
-CUR='.partitions |= map(.kind = "study") | .source.globals = "both" |'
-v2_accepts() { # <what> <variant> <override flag: true|""> <jq filter> [dir of the staged variant to inspect]
+v2_accepts() { # <what> <variant> <override flag: true|""> <jq filter>
     local what="$1" v="$2" flag="$3" filter="$4" sd="$AUTH_DIR"
     [ "$v" != open ] || sd="$OPEN_DIR"
     reset_world
@@ -2755,99 +2753,96 @@ v2_accepts() { # <what> <variant> <override flag: true|""> <jq filter> [dir of t
     no_allow_flag
     if [ "$rc" = 0 ] && [ -e "$STAGE/$sd/manifest.tsv" ]; then ok "v2 accepted ($v): $what"; else bad "v2 accepted ($v): $what (rc=$rc)"; head -3 "$T/err"; fi
 }
-check "older manifest fixture: no kind, no source.globals, no source.global_partition" jq -e '([.partitions[] | has("kind")] | any | not) and (.source | has("globals") or has("global_partition") | not)' "$DATASET2_DIR/manifest.json"
-v2_accepts "a manifest without kind, source.globals and source.global_partition (older v2)" auth "" '.'
-v2_accepts "kind study on every partition, globals split, skip/false/none" auth "" '.partitions |= map(.kind = "study") | .source.globals = "split" | .source.global_partition = {mode: "skip", present: false, outcome: "none"}'
-v2_accepts "globals both, skipped (skip, present, no global partition)" auth "" "$CUR .source.global_partition = {mode: \"skip\", present: true, outcome: \"skipped\"}"
-v2_accepts "notSelected (load, present, no global partition)" auth "" "$CUR .source.global_partition = {mode: \"load\", present: true, outcome: \"notSelected\"}"
-v2_accepts "none with mode load" auth "" "$CUR .source.global_partition = {mode: \"load\", present: false, outcome: \"none\"}"
-v2_accepts "none with mode refuse (no global input)" auth "" "$CUR .source.global_partition = {mode: \"refuse\", present: false, outcome: \"none\"}"
-v2_accepts "the open stage of a manifest with kind study on every partition" open true '.partitions |= map(.kind = "study")'
+v2_accepts "the fixture as it is (global partition, kind global, source.globals global)" auth "" '.'
+v2_accepts "the open stage of the fixture" open true '.'
+v2_accepts "source.global_partition absent (the global partition is what counts)" auth "" 'del(.source.global_partition)'
 
 reset_world
-V2_GLOBAL=1 make_dataset_v2
-check "global fixture: the global partition is in the open variant only" jq -e '([.variants.auth[] | select(.src | startswith("partitions/global/"))] | length) == 0 and ([.variants.open[] | select(.dest | startswith("phenotypic/global/"))] | length) == 2' "$DATASET2_DIR/manifest.json"
+make_dataset_v2
+check "global fixture: the global partition is in the auth and the open variant, both entries" jq -e '([.variants.auth[] | select(.src | startswith("partitions/global/"))] | length) == 2 and ([.variants.open[] | select(.dest | startswith("phenotypic/global/"))] | length) == 2' "$DATASET2_DIR/manifest.json"
 run_import auth "$DATASET_URL2"
 [ "$rc" = 0 ] && ok "global fixture: the auth stage is accepted" || { bad "global fixture, auth (rc=$rc)"; cat "$T/err"; }
-check "global fixture: the auth stage copies no phenotypic/global/ entry and counts 3 partitions" bash -c "test ! -e '$STAGE/$AUTH_DIR/phenotypic/global' && ! grep -q 'global' '$STAGE/$AUTH_DIR/manifest.tsv' && grep -qxF '# partitions=3' '$STAGE/$AUTH_DIR/manifest.tsv' && ! grep -q 'partitions/global' '$FAKE_AWS_LOG'"
+check "global fixture: the auth stage copies phenotypic/global/{store,columnMeta}.javabin and counts 4 partitions" bash -c "test -f '$STAGE/$AUTH_DIR/phenotypic/global/allObservationsStore.javabin' && test -f '$STAGE/$AUTH_DIR/phenotypic/global/columnMeta.javabin' && test \$(find '$STAGE/$AUTH_DIR/phenotypic/global' -type f | wc -l | tr -d ' ') = 2 && grep -qxF '# partitions=4' '$STAGE/$AUTH_DIR/manifest.tsv' && ! grep -q columnMeta.csv '$STAGE/$AUTH_DIR/manifest.tsv'"
 allow_flag
 run_import open "$DATASET_URL2"
 no_allow_flag
 [ "$rc" = 0 ] && ok "global fixture: the open stage is accepted" || { bad "global fixture, open (rc=$rc)"; cat "$T/err"; }
 check "global fixture: the open stage copies phenotypic/global/{store,columnMeta}.javabin and counts 4 partitions" bash -c "test -f '$STAGE/$OPEN_DIR/phenotypic/global/allObservationsStore.javabin' && test -f '$STAGE/$OPEN_DIR/phenotypic/global/columnMeta.javabin' && test \$(find '$STAGE/$OPEN_DIR/phenotypic/global' -type f | wc -l | tr -d ' ') = 2 && grep -qxF '# partitions=4' '$STAGE/$OPEN_DIR/manifest.tsv' && ! grep -q columnMeta.csv '$STAGE/$OPEN_DIR/manifest.tsv'"
 reset_world
-V2_GLOBAL=1 make_dataset_v2
+make_dataset_v2
 allow_flag
 run_import both "$DATASET_URL2"
 no_allow_flag
-[ "$rc" = 0 ] && ok "global fixture: both stages, auth without and open with the global partition" || { bad "global fixture, both (rc=$rc)"; cat "$T/err"; }
-check "global fixture: both: auth has no global file, open has global" bash -c "test ! -e '$STAGE/$AUTH_DIR/phenotypic/global' && test -f '$STAGE/$OPEN_DIR/phenotypic/global/columnMeta.javabin'"
+[ "$rc" = 0 ] && ok "global fixture: both stages" || { bad "global fixture, both (rc=$rc)"; cat "$T/err"; }
+check "global fixture: both: auth and open each have the global partition" bash -c "test -f '$STAGE/$AUTH_DIR/phenotypic/global/columnMeta.javabin' && test -f '$STAGE/$OPEN_DIR/phenotypic/global/columnMeta.javabin'"
 
-# kind and name
-V2_GLOBAL=1 v2_refuses "a partition named global with kind study" auth "" "$GP.kind = \"study\""
-V2_GLOBAL=1 v2_refuses "a partition named global without kind (reads as study)" auth "" "del($GP.kind)"
-V2_GLOBAL=1 v2_refuses "a partition named global with kind null" auth "" "$GP.kind = null"
+# the global partition under the name _global: accepted end to end, the name is passed through
+reset_world
+V2_GLOBAL_NAME=_global make_dataset_v2
+check "_global fixture: partition _global of kind global, listed in auth and open under partitions/_global/ and phenotypic/_global/" jq -e '([.partitions[] | select(.name == "_global" and .kind == "global")] | length) == 1 and ([.partitions[] | select(.name == "global")] | length) == 0 and ([.variants.auth[] | select(.dest | startswith("phenotypic/_global/"))] | length) == 2 and ([.variants.open[] | select(.src | startswith("partitions/_global/"))] | length) == 2' "$DATASET2_DIR/manifest.json"
+allow_flag
+run_import both "$DATASET_URL2"
+no_allow_flag
+[ "$rc" = 0 ] && ok "_global: both stages are accepted" || { bad "_global, both (rc=$rc)"; cat "$T/err"; }
+check "_global: auth and open each have phenotypic/_global/ (no phenotypic/global/), 4 partitions" bash -c "for v in '$AUTH_DIR' '$OPEN_DIR'; do test -f \"$STAGE/\$v/phenotypic/_global/allObservationsStore.javabin\" && test -f \"$STAGE/\$v/phenotypic/_global/columnMeta.javabin\" && test ! -e \"$STAGE/\$v/phenotypic/global\" && grep -qxF '# partitions=4' \"$STAGE/\$v/manifest.tsv\" || exit 1; done"
+V2_GLOBAL_NAME=_global v2_accepts "the _global fixture, auth" auth "" '.'
+V2_GLOBAL_NAME=_global v2_accepts "the _global fixture, open" open true '.'
+
+# kind and name, in both directions
+v2_refuses "a partition named global with kind study" auth "" "$GP.kind = \"study\""
+v2_refuses "a partition named global without kind (reads as study)" auth "" "del($GP.kind)"
+v2_refuses "a partition named global with kind null" auth "" "$GP.kind = null"
+V2_GLOBAL_NAME=_global v2_refuses "a partition named _global with kind study" auth "" '(.partitions[] | select(.name == "_global")).kind = "study"'
 v2_refuses "a study partition with kind global" auth "" "$SP.kind = \"global\""
 v2_refuses "a kind that is neither study nor global" auth "" "$SP.kind = \"other\""
 v2_refuses "kind null on a study partition" auth "" "$SP.kind = null"
-# an older manifest (no kind) whose global partition is listed in the open variant only: the kind/name clause is the only violation
-# (the auth variant never lists global, so listing it there would trip the auth clause as well)
-V2_GLOBAL=1 v2_refuses "a partition named global without kind, its entries in the open variant (older manifest)" open true 'del(.partitions[] | select(.name == "global") | .kind)'
-# a name that is global in another letter case is refused whatever its kind
+# the global name rule is an exact allowlist: other names that look like it are refused whatever their kind
 RENAME='.partitions |= map(if .name == "NAME_OLD" then .name = "NAME_NEW" else . end) | .variants[][] |= (.src |= sub("partitions/NAME_OLD/"; "partitions/NAME_NEW/") | .dest |= sub("phenotypic/NAME_OLD/"; "phenotypic/NAME_NEW/"))'
 rename_partition() { local f="${RENAME//NAME_OLD/$1}"; echo "${f//NAME_NEW/$2}"; }
 v2_refuses "a study partition named Global" auth "" "$(rename_partition phs000000.c1 Global)"
 v2_refuses "a study partition named GLOBAL" auth "" "$(rename_partition phs000000.c1 GLOBAL)"
-V2_GLOBAL=1 v2_refuses "the global partition (kind global) named Global" open true "$(rename_partition global Global)"
-V2_GLOBAL=1 v2_refuses "the global partition (kind global) named GLOBAL" open true "$(rename_partition global GLOBAL)"
-V2_GLOBAL=1 v2_accepts "the global partition under its exact name (rename filter sanity)" open true "$(rename_partition global global)"
-# auth never lists the global partition
-V2_GLOBAL=1 v2_refuses "the auth variant lists the global partition (both entries)" auth "" '.variants.auth += [.variants.open[] | select(.dest | startswith("phenotypic/global/"))]'
-V2_GLOBAL=1 v2_refuses "the auth variant lists one global entry" auth "" '.variants.auth += [.variants.open[] | select(.dest | startswith("phenotypic/global/"))][0:1]'
-V2_GLOBAL=1 v2_refuses "the auth variant lists the global partition (open run, flag on)" open true '.variants.auth = .variants.open'
-V2_GLOBAL=1 v2_refuses "the auth variant lists a phenotypic/global/ dest" auth "" '.variants.auth[2].dest = "phenotypic/global/allObservationsStore.javabin"'
-V2_GLOBAL=1 v2_refuses "the auth variant takes a partitions/global/ src" auth "" '.variants.auth[2].src = "partitions/global/allObservationsStore.javabin"'
-V2_GLOBAL=1 v2_refuses "the open variant lacks the global entries" open true '.variants.open |= map(select(.dest | startswith("phenotypic/global/") | not))'
-# source.globals
-v2_refuses "source.globals is not split, global or both" auth "" '.source.globals = "all"'
+v2_refuses "the global partition (kind global) named Global" auth "" "$(rename_partition global Global)"
+v2_refuses "the global partition (kind global) named GLOBAL" auth "" "$(rename_partition global GLOBAL)"
+v2_refuses "the global partition (kind global) named _GLOBAL" auth "" "$(rename_partition global _GLOBAL)"
+v2_refuses "the global partition (kind global) named __global" auth "" "$(rename_partition global __global)"
+v2_refuses "the global partition (kind global) named _phs000000.c1" auth "" "$(rename_partition global _phs000000.c1)"
+v2_refuses "a study partition named _global" auth "" "$(rename_partition phs000000.c1 _global)"
+V2_GLOBAL_NAME=_global v2_refuses "the _global partition renamed Global" auth "" "$(rename_partition _global Global)"
+V2_GLOBAL_NAME=_global v2_refuses "the _global partition renamed _Global" auth "" "$(rename_partition _global _Global)"
+v2_accepts "the global partition under its exact name (rename filter sanity)" auth "" "$(rename_partition global global)"
+# exactly one global partition
+v2_refuses "no global partition (removed with its entries)" auth "" 'del(.partitions[] | select(.name == "global")) | .variants[] |= map(select(.dest | startswith("phenotypic/global/") | not)) | .totals.partitions -= 1'
+v2_refuses "no global partition (open run)" open true 'del(.partitions[] | select(.name == "global")) | .variants[] |= map(select(.dest | startswith("phenotypic/global/") | not)) | .totals.partitions -= 1'
+v2_refuses "no global partition and the global_partition record of an absent one" auth "" 'del(.partitions[] | select(.name == "global")) | .variants[] |= map(select(.dest | startswith("phenotypic/global/") | not)) | .source.global_partition = {mode: "load", present: false, outcome: "none"}'
+BOTH='.partitions += [.partitions[] | select(.name == "global") | .name = "_global"] | .variants[] |= . + [.[] | select(.dest | startswith("phenotypic/global/")) | .dest |= sub("phenotypic/global/"; "phenotypic/_global/")] | .partitions |= sort_by(.name)'
+v2_refuses "both global and _global in the manifest" auth "" "$BOTH"
+v2_refuses "both global and _global in the manifest (open run)" open true "$BOTH"
+# source.globals is global and nothing else
+v2_refuses "source.globals is split" auth "" '.source.globals = "split"'
+v2_refuses "source.globals is both" auth "" '.source.globals = "both"'
+v2_refuses "source.globals is by-patient" auth "" '.source.globals = "by-patient"'
+v2_refuses "source.globals is own" auth "" '.source.globals = "own"'
 v2_refuses "source.globals is empty" auth "" '.source.globals = ""'
 v2_refuses "source.globals is null" auth "" '.source.globals = null'
-# source.global_partition
+v2_refuses "source.globals is absent" auth "" 'del(.source.globals)'
+# the global partition in auth is the layout: it is listed there, and an auth variant without it is not the manifest set
+v2_refuses "the auth variant lacks the global entries" auth "" '.variants.auth |= map(select(.dest | startswith("phenotypic/global/") | not))'
+v2_refuses "the auth variant lacks one global entry" auth "" '.variants.auth |= map(select(.dest != "phenotypic/global/columnMeta.javabin"))'
+v2_refuses "the auth variant lists a global entry twice" auth "" '.variants.auth += [.variants.auth[] | select(.dest == "phenotypic/global/columnMeta.javabin")]'
+v2_refuses "the open variant lacks the global entries" open true '.variants.open |= map(select(.dest | startswith("phenotypic/global/") | not))'
+# source.global_partition, when present, still has to be consistent
 v2_refuses "source.global_partition is null" auth "" '.source.global_partition = null'
 v2_refuses "source.global_partition is not an object" auth "" '.source.global_partition = "none"'
-v2_refuses "source.global_partition without mode" auth "" '.source.global_partition = {present: false, outcome: "none"}'
-v2_refuses "source.global_partition without outcome" auth "" '.source.global_partition = {mode: "skip", present: false}'
-v2_refuses "source.global_partition without present" auth "" '.source.global_partition = {mode: "skip", outcome: "none"}'
-v2_refuses "source.global_partition with another key" auth "" '.source.global_partition = {mode: "skip", present: false, outcome: "none", extra: 1}'
-v2_refuses "source.global_partition.mode is not skip, load or refuse" auth "" '.source.global_partition = {mode: "x", present: false, outcome: "none"}'
-v2_refuses "source.global_partition.present is not a boolean" auth "" '.source.global_partition = {mode: "skip", present: "false", outcome: "none"}'
-v2_refuses "source.global_partition.outcome is not none, skipped, loaded or notSelected" auth "" '.source.global_partition = {mode: "skip", present: false, outcome: "x"}'
-v2_refuses "none with present true" auth "" '.source.global_partition = {mode: "skip", present: true, outcome: "none"}'
-v2_refuses "skipped with mode load" auth "" '.source.global_partition = {mode: "load", present: true, outcome: "skipped"}'
-v2_refuses "skipped with present false" auth "" '.source.global_partition = {mode: "skip", present: false, outcome: "skipped"}'
-v2_refuses "notSelected with mode skip" auth "" '.source.global_partition = {mode: "skip", present: true, outcome: "notSelected"}'
-v2_refuses "notSelected with present false" auth "" '.source.global_partition = {mode: "load", present: false, outcome: "notSelected"}'
-V2_GLOBAL=1 v2_refuses "loaded with mode skip" auth "" '.source.global_partition = {mode: "skip", present: true, outcome: "loaded"}'
-V2_GLOBAL=1 v2_refuses "loaded with present false" auth "" '.source.global_partition = {mode: "load", present: false, outcome: "loaded"}'
-# mode refuse is only valid with present false and outcome none
-v2_refuses "mode refuse with outcome skipped" auth "" '.source.global_partition = {mode: "refuse", present: true, outcome: "skipped"}'
-v2_refuses "mode refuse with outcome notSelected" auth "" '.source.global_partition = {mode: "refuse", present: true, outcome: "notSelected"}'
-v2_refuses "mode refuse with present true and outcome none" auth "" '.source.global_partition = {mode: "refuse", present: true, outcome: "none"}'
-v2_refuses "mode refuse with outcome skipped and present false" auth "" '.source.global_partition = {mode: "refuse", present: false, outcome: "skipped"}'
-V2_GLOBAL=1 v2_refuses "mode refuse with outcome loaded" auth "" '.source.global_partition = {mode: "refuse", present: true, outcome: "loaded"}'
-# a global partition exactly when outcome is loaded
-V2_GLOBAL=1 v2_refuses "a global partition with outcome none" auth "" '.source.global_partition = {mode: "skip", present: false, outcome: "none"}'
-V2_GLOBAL=1 v2_refuses "a global partition with outcome skipped" auth "" '.source.global_partition = {mode: "skip", present: true, outcome: "skipped"}'
-V2_GLOBAL=1 v2_refuses "a global partition with outcome notSelected" auth "" '.source.global_partition = {mode: "load", present: true, outcome: "notSelected"}'
-V2_GLOBAL=1 v2_refuses "a global partition and no source.global_partition (reads as none)" auth "" 'del(.source.global_partition)'
-v2_refuses "outcome loaded without a global partition" auth "" '.source.global_partition = {mode: "load", present: true, outcome: "loaded"}'
-# globals=global needs a loaded global partition
-v2_refuses "globals global with outcome none" auth "" '.source.globals = "global"'
-v2_refuses "globals global with outcome skipped" auth "" '.source.globals = "global" | .source.global_partition = {mode: "skip", present: true, outcome: "skipped"}'
-v2_refuses "globals global with outcome notSelected" auth "" '.source.globals = "global" | .source.global_partition = {mode: "load", present: true, outcome: "notSelected"}'
-V2_GLOBAL=1 v2_accepts "globals global with the global partition loaded" open true '.source.globals = "global"'
-# a global partition needs an open variant
-V2_GLOBAL=1 v2_refuses "a global partition and no open variant (auth run)" auth "" 'del(.variants.open) | del(.open)'
+v2_refuses "source.global_partition without mode" auth "" '.source.global_partition = {present: true, outcome: "loaded"}'
+v2_refuses "source.global_partition without outcome" auth "" '.source.global_partition = {mode: "load", present: true}'
+v2_refuses "source.global_partition without present" auth "" '.source.global_partition = {mode: "load", outcome: "loaded"}'
+v2_refuses "source.global_partition with another key" auth "" '.source.global_partition = {mode: "load", present: true, outcome: "loaded", extra: 1}'
+v2_refuses "source.global_partition.present is not a boolean" auth "" '.source.global_partition = {mode: "load", present: "true", outcome: "loaded"}'
+v2_refuses "loaded with mode skip" auth "" '.source.global_partition = {mode: "skip", present: true, outcome: "loaded"}'
+v2_refuses "loaded with present false" auth "" '.source.global_partition = {mode: "load", present: false, outcome: "loaded"}'
+v2_refuses "a global partition with outcome none" auth "" '.source.global_partition = {mode: "skip", present: false, outcome: "none"}'
+v2_refuses "a global partition with outcome skipped" auth "" '.source.global_partition = {mode: "skip", present: true, outcome: "skipped"}'
+v2_refuses "a global partition with outcome notSelected" auth "" '.source.global_partition = {mode: "load", present: true, outcome: "notSelected"}'
 # open variant only needs the override for open: auth next to a variants.open-less manifest is fine
 reset_world
 make_dataset_v2
@@ -2927,9 +2922,9 @@ for v in auth open; do
     [ "$(stage_files $sd)" = "$want" ] && ok "c0 $v: staged files are the variant without the phs000000.c0 files" || bad "c0 $v layout: $(stage_files $sd)"
     check "c0 $v: nothing of phs000000.c0 was copied (no staged file, no row, no call)" bash -c "test ! -e '$STAGE/$sd/phenotypic/phs000000.c0' && ! grep -q 'phs000000.c0/' '$CM' && ! grep -q 'phs000000.c0/' '$FAKE_AWS_LOG'"
     check "c0 $v: phs123456.c01 and phs999999.c0x are staged (only names ending in .c0 are dropped)" test -f "$STAGE/$sd/phenotypic/phs123456.c01/allObservationsStore.javabin" -a -f "$STAGE/$sd/phenotypic/phs999999.c0x/columnMeta.javabin"
-    check "c0 $v: # partitions=4 counts the staged partitions" tsv_header_has "$CM" "# partitions=4"
+    check "c0 $v: # partitions=5 counts the staged partitions (the global partition included)" tsv_header_has "$CM" "# partitions=5"
     check "c0 $v: # excluded=c0:1 is the line right after # partitions=" test "$(grep -A1 '^# partitions=' "$CM" | tail -1)" = "# excluded=c0:1"
-    check "c0 $v: 2 + 2 x 4 rows, sorted by dest, distinct partitions == # partitions" bash -c "test \$(grep -v '^#' '$CM' | tail -n +2 | wc -l | tr -d ' ') = 10 && grep -v '^#' '$CM' | tail -n +2 | cut -f1 | LC_ALL=C sort -c && test \$(grep -v '^#' '$CM' | tail -n +2 | cut -f1 | grep '^phenotypic/' | cut -d/ -f2 | sort -u | wc -l | tr -d ' ') = 4"
+    check "c0 $v: 2 + 2 x 5 rows, sorted by dest, distinct partitions == # partitions" bash -c "test \$(grep -v '^#' '$CM' | tail -n +2 | wc -l | tr -d ' ') = 12 && grep -v '^#' '$CM' | tail -n +2 | cut -f1 | LC_ALL=C sort -c && test \$(grep -v '^#' '$CM' | tail -n +2 | cut -f1 | grep '^phenotypic/' | cut -d/ -f2 | sort -u | wc -l | tr -d ' ') = 5"
     check "c0 $v: encryption_key and metadata.json are kept" bash -c "grep -q '^encryption_key	' '$CM' && grep -q '^metadata.json	' '$CM'"
     check "c0 $v: console line names the dropped partition" grep -qxF "$v: excluded 1 consent-zero (c0) partitions: phs000000.c0" "$T/out"
 done
@@ -2942,22 +2937,22 @@ export COPY_PARALLEL=1
 run_import auth "$DATASET_URL2"
 unset COPY_PARALLEL
 [ "$rc" = 0 ] && grep -qxF "auth: excluded 2 consent-zero (c0) partitions: phs000000.c0,phs999999.c0" "$T/out" && ok "c0: two partitions dropped, named comma-separated (COPY_PARALLEL=1)" || { bad "c0 two (rc=$rc)"; cat "$T/err"; }
-check "c0 two: # partitions=1 and # excluded=c0:2" bash -c "grep -qxF '# partitions=1' '$STAGE/$AUTH_DIR/manifest.tsv' && grep -qxF '# excluded=c0:2' '$STAGE/$AUTH_DIR/manifest.tsv'"
+check "c0 two: # partitions=2 (phs000000.c1 and the global partition) and # excluded=c0:2" bash -c "grep -qxF '# partitions=2' '$STAGE/$AUTH_DIR/manifest.tsv' && grep -qxF '# excluded=c0:2' '$STAGE/$AUTH_DIR/manifest.tsv'"
 
 # no c0 partition: # excluded=c0:0 is still there, the console line says 0
 reset_world
 make_dataset_v2
 run_import auth "$DATASET_URL2"
-check "c0 none: # excluded=c0:0 right after # partitions=3, once" test "$(grep -A1 '^# partitions=' "$STAGE/$AUTH_DIR/manifest.tsv" | tail -1)" = "# excluded=c0:0" -a "$(grep -c '^# excluded=' "$STAGE/$AUTH_DIR/manifest.tsv")" = 1
+check "c0 none: # excluded=c0:0 right after # partitions=4, once" test "$(grep -A1 '^# partitions=' "$STAGE/$AUTH_DIR/manifest.tsv" | tail -1)" = "# excluded=c0:0" -a "$(grep -c '^# excluded=' "$STAGE/$AUTH_DIR/manifest.tsv")" = 1
 check "c0 none: the console line says 0" grep -qxF "auth: excluded 0 consent-zero (c0) partitions: " "$T/out"
 
-# the global partition of the open variant is not a c0 partition and stays
+# the global partition is not a c0 partition and stays
 reset_world
-V2_NAMES="phs000000.c0 phs000000.c1" V2_GLOBAL=1 make_dataset_v2
+V2_NAMES="phs000000.c0 phs000000.c1" make_dataset_v2
 allow_flag
 run_import open "$DATASET_URL2"
 no_allow_flag
-check "c0 open with a global partition: global is staged, c0 is not, # partitions=2" bash -c "test -f '$STAGE/$OPEN_DIR/phenotypic/global/columnMeta.javabin' && test ! -e '$STAGE/$OPEN_DIR/phenotypic/phs000000.c0' && grep -qxF '# partitions=2' '$STAGE/$OPEN_DIR/manifest.tsv' && grep -qxF '# excluded=c0:1' '$STAGE/$OPEN_DIR/manifest.tsv'"
+check "c0 open: global is staged, c0 is not, # partitions=2" bash -c "test -f '$STAGE/$OPEN_DIR/phenotypic/global/columnMeta.javabin' && test ! -e '$STAGE/$OPEN_DIR/phenotypic/phs000000.c0' && grep -qxF '# partitions=2' '$STAGE/$OPEN_DIR/manifest.tsv' && grep -qxF '# excluded=c0:1' '$STAGE/$OPEN_DIR/manifest.tsv'"
 
 # the whole manifest is still validated: a damaged c0 entry refuses the variant although it would not be copied
 reset_world
@@ -2967,13 +2962,13 @@ run_import auth "$DATASET_URL2"
 [ "$rc" != 0 ] && grep -q 'REFUSED' "$T/err" && ok "c0: a c0 entry missing from the variant is still refused (validation runs on the full manifest)" || bad "c0 full validation (rc=$rc)"
 check "c0 full validation: no manifest.tsv" test ! -e "$STAGE/$AUTH_DIR/manifest.tsv"
 
-# only c0 partitions: nothing would be left, refused, no manifest.tsv, no copy
+# only c0 study partitions: the global partition is always there and is staged alone
 reset_world
 V2_NAMES="phs000000.c0 phs999999.c0" make_dataset_v2
 run_import auth "$DATASET_URL2"
-[ "$rc" != 0 ] && grep -q 'REFUSED: auth: every partition of .* is a consent-zero (c0) partition' "$T/err" && ok "c0 only: the variant is refused with a clear message" || { bad "c0 only (rc=$rc)"; cat "$T/err"; }
-check "c0 only: no manifest.tsv and nothing staged" bash -c "test ! -e '$STAGE/$AUTH_DIR/manifest.tsv' && test ! -e '$STAGE/$AUTH_DIR' && test \$(grep -c 'cp - ' '$FAKE_AWS_LOG') = 0"
-check "c0 only: the console line was still printed" grep -qxF "auth: excluded 2 consent-zero (c0) partitions: phs000000.c0,phs999999.c0" "$T/out"
+[ "$rc" = 0 ] && ok "c0 only: the global partition is staged alone" || { bad "c0 only (rc=$rc)"; cat "$T/err"; }
+check "c0 only: # partitions=1, # excluded=c0:2, only the global partition is staged" bash -c "grep -qxF '# partitions=1' '$STAGE/$AUTH_DIR/manifest.tsv' && grep -qxF '# excluded=c0:2' '$STAGE/$AUTH_DIR/manifest.tsv' && test -f '$STAGE/$AUTH_DIR/phenotypic/global/columnMeta.javabin' && test \$(ls '$STAGE/$AUTH_DIR/phenotypic' | wc -l | tr -d ' ') = 1"
+check "c0 only: the console line was printed" grep -qxF "auth: excluded 2 consent-zero (c0) partitions: phs000000.c0,phs999999.c0" "$T/out"
 
 # v1 (flat): unchanged, no # excluded= line
 reset_world
@@ -3083,7 +3078,7 @@ run_import auth "$DATASET_URL2"
 [ "$rc" = 0 ] && ok "COPY_PARALLEL=1, v2 12 partitions: auth staging exits 0" || { bad "COPY_PARALLEL=1 v2 (rc=$rc)"; cat "$T/err"; }
 tree_digest > "$T/tree.p1"
 cp "$STAGE/$AUTH_DIR/manifest.tsv" "$T/manifest.p1"
-check "COPY_PARALLEL=1: the summary line gives files, bytes, seconds and the parallelism" grep -q '^Copied 26 files, [0-9]* bytes, in [0-9]* s (COPY_PARALLEL=1)$' "$T/out"
+check "COPY_PARALLEL=1: the summary line gives files, bytes, seconds and the parallelism" grep -q '^Copied 28 files, [0-9]* bytes, in [0-9]* s (COPY_PARALLEL=1)$' "$T/out"
 rm -rf "$FAKE_S3/$STACK"
 export COPY_PARALLEL=32 FAKE_SLOW_COPY=encryption_key FAKE_SLOW_SECS=3
 : > "$FAKE_AWS_IDENTITY_LOG"
@@ -3094,20 +3089,20 @@ unset FAKE_SLOW_COPY FAKE_SLOW_SECS
 tree_digest > "$T/tree.p8"
 check "COPY_PARALLEL 1 vs 32 (v2): the staged objects are identical (names and bytes, fence_mapping.json included)" cmp "$T/tree.p1" "$T/tree.p8"
 check "COPY_PARALLEL 1 vs 32 (v2): the manifest.tsv files are byte-identical" cmp "$T/manifest.p1" "$STAGE/$AUTH_DIR/manifest.tsv"
-check "COPY_PARALLEL=32 (v2): the staging tree has 26 files + manifest.tsv + fence_mapping.json" test "$(wc -l < "$T/tree.p8" | tr -d ' ')" = 28
+check "COPY_PARALLEL=32 (v2): the staging tree has 28 files + manifest.tsv + fence_mapping.json" test "$(wc -l < "$T/tree.p8" | tr -d ' ')" = 30
 check "COPY_PARALLEL=32 (v2): the rows are sorted by dest" bash -c "grep -v '^#' '$STAGE/$AUTH_DIR/manifest.tsv' | tail -n +2 | cut -f1 | LC_ALL=C sort -c"
 check "COPY_PARALLEL=32 (v2): encryption_key is the first row although its copy ended last (rows follow the entries, not the completion order)" test "$(tsv_rows "$STAGE/$AUTH_DIR/manifest.tsv" | head -1 | cut -f1)" = encryption_key -a "$(stream_end_order | tail -1)" = encryption_key
 check "COPY_PARALLEL=32 (v2): the copies did not end in manifest order" test "$(stream_end_order | head -3 | tr '\n' ' ')" != "$(tsv_rows "$STAGE/$AUTH_DIR/manifest.tsv" | head -3 | cut -f1 | tr '\n' ' ')"
 check "COPY_PARALLEL=32 (v2): fence_mapping.json is the static metadata.json" cmp "$STAGE/fence_mapping.json" "$DATASET2_DIR/static/metadata.json"
-check "COPY_PARALLEL=32 (v2): every file was byte checked (26 + fence_mapping.json head-object calls)" test "$(grep -c 's3api head-object' "$FAKE_AWS_LOG")" = 27
+check "COPY_PARALLEL=32 (v2): every file was byte checked (28 + fence_mapping.json head-object calls)" test "$(grep -c 's3api head-object' "$FAKE_AWS_LOG")" = 29
 check "COPY_PARALLEL=32 (v2): source reads ran as the source role (private profile file), writes as the instance role, nothing leaked" test "$(count_without "$SRC_READ" "$SRC_ID")" = 0 -a "$(count_without "$DEST_WRITE" "$INST_ID")" = 0 -a "$(grep -c '^ident=leak' "$FAKE_AWS_IDENTITY_LOG")" = 0 -a "$(grep -c 'cfg=bad' "$FAKE_AWS_IDENTITY_LOG")" = 0
 check "COPY_PARALLEL=32 (v2): every stream got --expected-size equal to its bytes" streams_consistent
 check "COPY_PARALLEL=32 (v2): manifest.tsv is the last object written" bash -c "grep -E 'aws s3 cp (-|dataset_work/manifest.tsv) s3://' '$FAKE_AWS_LOG' | tail -1 | grep -q '/$AUTH_DIR/manifest.tsv'"
 check "COPY_PARALLEL=32 (v2): the temporary profile file is gone" tmp_is_empty
 # the log: one whole line per entry, and the summary
-check "COPY_PARALLEL=32 (v2): one 'staging' line per entry (26), none twice, none cut" bash -c "test \$(grep -c '^staging .* -> .* ([0-9]* bytes)\$' '$T/out') = 26 && test -z \"\$(grep '^staging ' '$T/out' | sort | uniq -d)\" && test \$(grep -c '^staging ' '$T/out') = 26"
-check "COPY_PARALLEL=32 (v2): every line of the build output is a whole known line" bash -c "! grep -vE '^(staging .* -> .* \([0-9]+ bytes\)|auth: staging .*|auth: excluded [0-9]+ consent-zero \(c0\) partitions: .*|auth: staged .*|Copied 26 files, [0-9]+ bytes, in [0-9]+ s \(COPY_PARALLEL=32\)|Staged auth from .*|Next: .*)\$' '$T/out'"
-check "COPY_PARALLEL=32 (v2): the summary names the files and the bytes of the variant" grep -qE "^Copied 26 files, $(jq '[.variants.auth[].bytes] | add' "$DATASET2_DIR/manifest.json") bytes, in [0-9]+ s \(COPY_PARALLEL=32\)\$" "$T/out"
+check "COPY_PARALLEL=32 (v2): one 'staging' line per entry (28), none twice, none cut" bash -c "test \$(grep -c '^staging .* -> .* ([0-9]* bytes)\$' '$T/out') = 28 && test -z \"\$(grep '^staging ' '$T/out' | sort | uniq -d)\" && test \$(grep -c '^staging ' '$T/out') = 28"
+check "COPY_PARALLEL=32 (v2): every line of the build output is a whole known line" bash -c "! grep -vE '^(staging .* -> .* \([0-9]+ bytes\)|auth: staging .*|auth: excluded [0-9]+ consent-zero \(c0\) partitions: .*|auth: staged .*|Copied 28 files, [0-9]+ bytes, in [0-9]+ s \(COPY_PARALLEL=32\)|Staged auth from .*|Next: .*)\$' '$T/out'"
+check "COPY_PARALLEL=32 (v2): the summary names the files and the bytes of the variant" grep -qE "^Copied 28 files, $(jq '[.variants.auth[].bytes] | add' "$DATASET2_DIR/manifest.json") bytes, in [0-9]+ s \(COPY_PARALLEL=32\)\$" "$T/out"
 check "COPY_PARALLEL=32 (v2): the summary comes before the Staged line" bash -c "test \$(grep -n '^Copied ' '$T/out' | cut -d: -f1) -lt \$(grep -n '^Staged auth' '$T/out' | cut -d: -f1)"
 # random copy times instead of one slow file
 rm -rf "$FAKE_S3/$STACK"
@@ -3178,9 +3173,9 @@ export COPY_PARALLEL=8 FAKE_FAIL_COPY=phenotypic/phs000000.c5/columnMeta.javabin
 run_import both "$DATASET_URL2"
 unset FAKE_FAIL_COPY COPY_PARALLEL
 no_allow_flag
-[ "$rc" != 0 ] && ok "COPY_PARALLEL=8: one failing copy among 26 fails the build" || bad "COPY_PARALLEL=8 failing copy (rc=$rc)"
+[ "$rc" != 0 ] && ok "COPY_PARALLEL=8: one failing copy among 28 fails the build" || bad "COPY_PARALLEL=8 failing copy (rc=$rc)"
 check "COPY_PARALLEL=8 failing copy: the refusal names the file" grep -q "REFUSED: copy of s3://$SRC_BUCKET/data/hpds/pheno-partitioned/datasets/$DATASET_ID2/partitions/phs000000.c5/columnMeta.javabin to s3://$STACK/data/$C1/$AUTH_DIR/phenotypic/phs000000.c5/columnMeta.javabin failed" "$T/err"
-check "COPY_PARALLEL=8 failing copy: the build says how many copies failed and which" grep -qF "REFUSED: 1 of 26 copies failed (phenotypic/phs000000.c5/columnMeta.javabin); no manifest.tsv written" "$T/err"
+check "COPY_PARALLEL=8 failing copy: the build says how many copies failed and which" grep -qF "REFUSED: 1 of 28 copies failed (phenotypic/phs000000.c5/columnMeta.javabin); no manifest.tsv written" "$T/err"
 check "COPY_PARALLEL=8 failing copy: no manifest.tsv, no fence_mapping.json, open not started" bash -c "test ! -e '$STAGE/$AUTH_DIR/manifest.tsv' && test ! -e '$STAGE/fence_mapping.json' && test ! -e '$STAGE/$OPEN_DIR'"
 check "COPY_PARALLEL=8 failing copy: the injected error text is shown" grep -q 'injected copy failure' "$T/err"
 check "COPY_PARALLEL=8 failing copy: the work directory holds no manifest.tsv rows (only the header)" test "$(grep -vc '^#' "$T/ws/dataset_work/manifest.tsv")" = 1
@@ -3193,7 +3188,7 @@ export COPY_PARALLEL=2 FAKE_SLOW_COPY=phenotypic FAKE_FAIL_COPY=/encryption_key
 run_import auth "$DATASET_URL2"
 unset FAKE_FAIL_COPY FAKE_SLOW_COPY COPY_PARALLEL
 [ "$rc" != 0 ] && ok "COPY_PARALLEL=2: the first entry failing fails the build" || bad "COPY_PARALLEL=2 first failing (rc=$rc)"
-check "COPY_PARALLEL=2: after the failure no further copy was started (fewer than 24 partition files staged)" test "$(find "$STAGE" -path '*phenotypic*' -type f 2> /dev/null | wc -l | tr -d ' ')" -lt 24
+check "COPY_PARALLEL=2: after the failure no further copy was started (fewer than 26 partition files staged)" test "$(find "$STAGE" -path '*phenotypic*' -type f 2> /dev/null | wc -l | tr -d ' ')" -lt 26
 check "COPY_PARALLEL=2: nothing is published" test ! -e "$STAGE/$AUTH_DIR/manifest.tsv"
 # a source read that dies in the middle of the stream, in parallel
 reset_world
@@ -3209,7 +3204,7 @@ make_dataset_v2 12
 export COPY_PARALLEL=8 FAKE_FAIL_COPY=columnMeta.javabin
 run_import auth "$DATASET_URL2"
 unset FAKE_FAIL_COPY COPY_PARALLEL
-[ "$rc" != 0 ] && grep -q 'REFUSED: [0-9]* of 26 copies failed (phenotypic/' "$T/err" && ok "COPY_PARALLEL=8: several failing copies are counted and listed" || bad "COPY_PARALLEL=8 several failures (rc=$rc)"
+[ "$rc" != 0 ] && grep -q 'REFUSED: [0-9]* of 28 copies failed (phenotypic/' "$T/err" && ok "COPY_PARALLEL=8: several failing copies are counted and listed" || bad "COPY_PARALLEL=8 several failures (rc=$rc)"
 check "COPY_PARALLEL=8 several failures: nothing is published" test ! -e "$STAGE/$AUTH_DIR/manifest.tsv"
 
 # a worker whose head-object ends with 255 (the AWS CLI's general error status): GNU xargs would stop at once and the build would
@@ -3223,12 +3218,12 @@ conc_starts="$(grep -c '^start' "$FAKE_CONC_LOG")"
 conc_ends="$(grep -c '^end' "$FAKE_CONC_LOG")"
 unset FAKE_FAIL_HEAD FAKE_SLOW_COPY FAKE_SLOW_SECS FAKE_CONC_LOG COPY_PARALLEL
 [ "$rc" != 0 ] && ok "COPY_PARALLEL=4: a head-object failing with 255 in one worker fails the build" || bad "COPY_PARALLEL=4 head-object 255 (rc=$rc)"
-check "COPY_PARALLEL=4 head-object 255: the failure is counted and the entry named" grep -qF "REFUSED: 1 of 26 copies failed (metadata.json); no manifest.tsv written" "$T/err"
+check "COPY_PARALLEL=4 head-object 255: the failure is counted and the entry named" grep -qF "REFUSED: 1 of 28 copies failed (metadata.json); no manifest.tsv written" "$T/err"
 check "COPY_PARALLEL=4 head-object 255: the copies that were running had ended when the build ended (every write that started also ended, more than one)" test "$conc_starts" -ge 2 -a "$conc_starts" = "$conc_ends"
 check "COPY_PARALLEL=4 head-object 255: the worker ends with status 1, xargs never sees 255 (it would abort without waiting for the running workers)" bash -c "! grep -q 'exited with status 255' '$T/err'"
 check "COPY_PARALLEL=4 head-object 255: nothing is published" bash -c "test ! -e '$STAGE/$AUTH_DIR/manifest.tsv' && test ! -e '$STAGE/fence_mapping.json'"
 check "COPY_PARALLEL=4 head-object 255: the temporary profile file is gone" tmp_is_empty
-check "COPY_PARALLEL=4 head-object 255: no later copy started after the failure (fewer than 24 partition files staged)" test "$(find "$STAGE" -path '*phenotypic*' -type f 2> /dev/null | wc -l | tr -d ' ')" -lt 24
+check "COPY_PARALLEL=4 head-object 255: no later copy started after the failure (fewer than 26 partition files staged)" test "$(find "$STAGE" -path '*phenotypic*' -type f 2> /dev/null | wc -l | tr -d ' ')" -lt 26
 
 # ---- a byte mismatch on one entry is refused
 reset_world
@@ -3238,7 +3233,7 @@ run_import auth "$DATASET_URL2"
 unset FAKE_CORRUPT_COPY COPY_PARALLEL
 [ "$rc" != 0 ] && ok "COPY_PARALLEL=8: a byte mismatch on one entry fails the build" || bad "COPY_PARALLEL=8 byte mismatch (rc=$rc)"
 check "COPY_PARALLEL=8 byte mismatch: the refusal names the entry and both sizes" grep -q "REFUSED: phenotypic/phs999999.c1/allObservationsStore.javabin: staged 3 bytes, manifest says 16" "$T/err"
-check "COPY_PARALLEL=8 byte mismatch: the failure is counted, no manifest.tsv and no fence_mapping.json" bash -c "grep -q 'REFUSED: 1 of 26 copies failed (phenotypic/phs999999.c1/allObservationsStore.javabin)' '$T/err' && test ! -e '$STAGE/$AUTH_DIR/manifest.tsv' && test ! -e '$STAGE/fence_mapping.json'"
+check "COPY_PARALLEL=8 byte mismatch: the failure is counted, no manifest.tsv and no fence_mapping.json" bash -c "grep -q 'REFUSED: 1 of 28 copies failed (phenotypic/phs999999.c1/allObservationsStore.javabin)' '$T/err' && test ! -e '$STAGE/$AUTH_DIR/manifest.tsv' && test ! -e '$STAGE/fence_mapping.json'"
 # the fence mapping copy runs after the parallel set: a mismatch there is refused and nothing is published
 reset_world
 make_dataset_v2
@@ -3268,7 +3263,7 @@ run_import auth "$DATASET_URL2"
 IMPORT_SCRIPT="$T/import.sh"
 unset FAKE_AWS_EAT_STDIN COPY_PARALLEL
 [ "$rc" = 0 ] && ok "COPY_PARALLEL=8: workers do not depend on the redirects of their aws calls (they never read the entries)" || { bad "COPY_PARALLEL=8 stdin (rc=$rc)"; cat "$T/err"; }
-check "COPY_PARALLEL=8 stdin: all 26 rows are in manifest.tsv" test "$(tsv_rows "$STAGE/$AUTH_DIR/manifest.tsv" | wc -l | tr -d ' ')" = 26
+check "COPY_PARALLEL=8 stdin: all 28 rows are in manifest.tsv" test "$(tsv_rows "$STAGE/$AUTH_DIR/manifest.tsv" | wc -l | tr -d ' ')" = 28
 
 # ---- COPY_PARALLEL validation
 for v in 0 65 100 -1 abc 08 1.5 " 4" "4 " "1;2" 016; do
