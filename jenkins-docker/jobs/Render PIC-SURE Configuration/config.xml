@@ -5,15 +5,15 @@
 
 The .tftpl is the file people edit. Pull it with Download PIC-SURE Configuration Template, change it, push it back with Upload PIC-SURE Configuration Template, then render. The rendered .env in S3 is a build artifact: hand-editing it accomplishes nothing, because the next render overwrites it.
 
-Secrets are reused, not minted. PICSURE_APPLICATION_TOKEN, QUERY_SERVICE_INTERNAL_TOKEN and AGGREGATE_OBFUSCATION_SALT are read back out of this stack's currently rendered gateway.env, operations.env and query.env, and LOGGING_API_KEY out of the shared logging.env that every stack reads. PICSURE_INTERNAL_TOKEN is read back out of the shared picsure-dictionary.env, and out of this stack&apos;s auth-hpds.env, open-hpds.env, query.env and visualization.env when the dictionary env does not carry it yet. Re-rendering one service therefore leaves the values the other services are still running with alone. If the files that share a value disagree, the run aborts instead of picking one.
+Secrets are reused, not minted. PICSURE_APPLICATION_TOKEN, QUERY_SERVICE_INTERNAL_TOKEN and AGGREGATE_OBFUSCATION_SALT are read back out of this stack's currently rendered gateway.env, operations.env and query.env, and LOGGING_API_KEY out of the shared logging.env that every stack reads. PICSURE_INTERNAL_TOKEN is read back out of the shared picsure-dictionary.env, and out of this stack&apos;s auth-hpds.env, query.env and visualization.env when the dictionary env does not carry it yet. Re-rendering one service therefore leaves the values the other services are still running with alone. If the files that share a value disagree, the run aborts instead of picking one.
 
 ROTATE_STACK_SECRETS and ROTATE_LOGGING_API_KEY mint instead of reusing. Each requires every consumer of its values to render in the same run: gateway, operations and query for the first; logging, gateway, operations, visualization and dictionary for the second. Both are checkboxes on Rotate PIC-SURE Stack Secrets, which is the job to use, because a new value is only safe once the matching redeploys have followed it. A first render, where the object does not exist yet, mints under the same all-consumers gate; an object that exists but holds a blank value aborts and sends you to the rotation job.
 
 LOGGING_API_KEY is one value for every stack. This job renders it into logging.env, which has no stack segment, and into the dictionary env and this stack's gateway, operations and visualization env files. Two consumers are not rendered here. Upload PSAMA Configuration adds the key to psama.env, and the frontend reads it from configs/pic-sure-frontend/&lt;target_stack&gt;/bdc.env, which is uploaded by hand through Upload PIC-SURE-Frontend Configuration. Minting a new key here leaves both of those files, and every other stack's gateway, operations and visualization env files, on the old key until each is uploaded or rendered again. Until then their audit events are dropped.
 
-PICSURE_INTERNAL_TOKEN is also one value for every stack. The dictionary checks it on its /internal endpoints, and auth HPDS and open HPDS present it there. The query service checks it on its own /internal endpoints and visualization presents it there. This job therefore renders it into the stackless picsure-dictionary.env and into this stack&apos;s auth-hpds.env, open-hpds.env, query.env and visualization.env whenever RENDER_DICTIONARY, RENDER_AUTH_HPDS, RENDER_OPEN_HPDS, RENDER_QUERY or RENDER_VISUALIZATION is set. open-hpds.env counts in every environment, including one that builds no open HPDS host, because the Deployment Pipeline renders it everywhere. When two of those files hold values that differ, the run aborts before Terraform. A run mints a value only when none of them holds one and RENDER_DICTIONARY is true, so that the new value lands in the one file every other stack reads it back from. ROTATE_PICSURE_INTERNAL_TOKEN mints regardless and requires RENDER_DICTIONARY, RENDER_AUTH_HPDS, RENDER_OPEN_HPDS, RENDER_QUERY and RENDER_VISUALIZATION all true. ADOPT_PICSURE_INTERNAL_TOKEN overwrites this stack&apos;s selected copies with the dictionary&apos;s value, which is how every other stack follows a rotation. A selected template that does not reference the token stops the run: the value could not be read back afterwards, and each stack would end up minting its own. That is most likely a shared S3 template from before the token, so add the PICSURE_INTERNAL_TOKEN line to it. An infrastructure revision from before the token, one that declares no picsure_internal_token variable, renders as it did before unless a selected env file carries a token now. Then the run stops, because rendering that file would drop the token, and for the dictionary env it would drop it for every stack. When a file assigns the token twice the last assignment counts, as it does for the container, and a trailing carriage return is ignored.
+PICSURE_INTERNAL_TOKEN is also one value for every stack. The dictionary checks it on its /internal endpoints and auth HPDS presents it there. The query service checks it on its own /internal endpoints and visualization presents it there. This job therefore renders it into the stackless picsure-dictionary.env and into this stack&apos;s auth-hpds.env, query.env and visualization.env whenever RENDER_DICTIONARY, RENDER_AUTH_HPDS, RENDER_QUERY or RENDER_VISUALIZATION is set. When two of those files hold values that differ, the run aborts before Terraform. A run mints a value only when none of them holds one and RENDER_DICTIONARY is true, so that the new value lands in the one file every other stack reads it back from. ROTATE_PICSURE_INTERNAL_TOKEN mints regardless and requires RENDER_DICTIONARY, RENDER_AUTH_HPDS, RENDER_QUERY and RENDER_VISUALIZATION all true. ADOPT_PICSURE_INTERNAL_TOKEN overwrites this stack&apos;s selected copies with the dictionary&apos;s value, which is how every other stack follows a rotation. A selected template with no line that assigns PICSURE_INTERNAL_TOKEN from the picsure_internal_token variable stops the run, and a mention in a comment does not count: the value could not be read back afterwards, and each stack would end up minting its own. That is most likely a shared S3 template from before the token, so add the PICSURE_INTERNAL_TOKEN line to it. An infrastructure revision from before the token, one that declares no picsure_internal_token variable, renders as it did before unless a selected env file carries a token now. Then the run stops, because rendering that file would drop the token, and for the dictionary env it would drop it for every stack. When a file assigns the token twice the last assignment counts, as it does for the container, and a trailing carriage return is ignored.
 
-HPDS reads the dictionary at DICTIONARY_URL when it builds a PFB export, and hpds-auth.env.tftpl and hpds-open.env.tftpl set it. When the copy of one of those templates in the checked-out infrastructure revision sets DICTIONARY_URL and the shared S3 template this job would render from does not, the run stops before anything is minted or rendered, because every PFB export served from that env file would end in ERROR. Add the DICTIONARY_URL line to that S3 template through Download and Upload PIC-SURE Configuration Template. An infrastructure revision whose own copy does not set DICTIONARY_URL renders as it did before.
+HPDS reads the dictionary at DICTIONARY_URL when it builds a PFB export, and hpds-auth.env.tftpl sets it. When the copy of that template in the checked-out infrastructure revision sets DICTIONARY_URL and the shared S3 template this job would render from does not, the run stops before anything is minted or rendered, because every PFB export served from auth-hpds.env would end in ERROR. Add the DICTIONARY_URL line to that S3 template through Download and Upload PIC-SURE Configuration Template. An infrastructure revision whose own copy does not set DICTIONARY_URL renders as it did before.
 
 The controller global include_open_hpds reaches Terraform whenever RENDER_GATEWAY or RENDER_QUERY is set. gateway.env takes GATEWAY_OPEN_ACCESS_ENABLED from it, and query.env names the open HPDS backend in HPDS_OPEN_URL only when it is true. A query.env rendered without it would drop the open backend, and /hpds/open would answer 503.
 
@@ -23,9 +23,16 @@ operations.env carries no database password. It names the AWS Secrets Manager My
 
 The dictionary's DATASOURCE_URL and DATASOURCE_USERNAME are never minted. Each is read back out of the rendered picsure-dictionary.env, falls back to the controller global the dictionary image was built from when the object does not carry it (database_psql_host_address and database_psql_app_user_secret_name), and stops the run only when both sources are empty.
 
-No secret reaches the console. Terraform masks the content of every env file that carries one in the auto-approved plan, and picsure-dictionary.env is one of them: LOGGING_API_KEY and PICSURE_INTERNAL_TOKEN are sensitive inputs, so its content prints as (sensitive value). This job reports only whether each shared value was reused or generated, never the value.</description>
+No secret reaches the console. Terraform masks the content of every env file that carries one in the auto-approved plan, and picsure-dictionary.env is one of them: LOGGING_API_KEY and PICSURE_INTERNAL_TOKEN are sensitive inputs, so its content prints as (sensitive value). This job reports only whether each shared value was reused or generated, never the value.
+
+Each build archives render-phase.txt, which reads checks until the run is about to upload and upload from then on. Rotate PIC-SURE Stack Secrets reads it from a failed render to tell a render that stopped in its checks, with nothing written to S3, from one that may have written some env files and not others.</description>
   <keepDependencies>false</keepDependencies>
   <properties>
+    <hudson.plugins.copyartifact.CopyArtifactPermissionProperty plugin="copyartifact@705.v5295cffec284">
+      <projectNameList>
+        <string>Rotate PIC-SURE Stack Secrets</string>
+      </projectNameList>
+    </hudson.plugins.copyartifact.CopyArtifactPermissionProperty>
     <hudson.model.ParametersDefinitionProperty>
       <parameterDefinitions>
         <hudson.model.StringParameterDefinition>
@@ -91,12 +98,12 @@ No secret reaches the console. Terraform masks the content of every env file tha
         </hudson.model.BooleanParameterDefinition>
         <hudson.model.BooleanParameterDefinition>
           <name>ROTATE_PICSURE_INTERNAL_TOKEN</name>
-          <description>Mint a new PICSURE_INTERNAL_TOKEN instead of reusing the rendered one. The dictionary and the query service check it, and auth HPDS, open HPDS and visualization present it, so this requires RENDER_DICTIONARY, RENDER_AUTH_HPDS, RENDER_OPEN_HPDS, RENDER_QUERY and RENDER_VISUALIZATION all true, and all five must be redeployed afterwards, the open HPDS where the environment has one. One value serves every stack: configs/picsure-dictionary/picsure-dictionary.env has no stack segment. Every other stack&apos;s auth HPDS, open HPDS, query service and visualization must then be rendered with ADOPT_PICSURE_INTERNAL_TOKEN and redeployed together with that stack&apos;s dictionary, or its PFB exports end in ERROR and its query service rejects visualization&apos;s /internal calls. Use the Rotate PIC-SURE Stack Secrets job with this box ticked; it does this stack&apos;s render and every redeploy except the open HPDS, and names the open HPDS deploy and the follow-ups at the end.</description>
+          <description>Mint a new PICSURE_INTERNAL_TOKEN instead of reusing the rendered one. The dictionary and the query service check it, and auth HPDS and visualization present it, so this requires RENDER_DICTIONARY, RENDER_AUTH_HPDS, RENDER_QUERY and RENDER_VISUALIZATION all true, and all four must be redeployed afterwards. One value serves every stack: configs/picsure-dictionary/picsure-dictionary.env has no stack segment. Every other stack&apos;s auth HPDS, query service and visualization must then be rendered with ADOPT_PICSURE_INTERNAL_TOKEN and redeployed together with that stack&apos;s dictionary, or its PFB exports end in ERROR and its query service rejects visualization&apos;s /internal calls. Run each PIC-SURE HPDS Auth Deploy with that stack&apos;s current DATA_S3_OBJECT_KEY and GENOMIC_DATASET_S3_OBJECT_KEY, never with blank keys: a blank key makes the host fall back to the dataset it was provisioned with. Use the Rotate PIC-SURE Stack Secrets job with this box ticked; it does this stack&apos;s render and redeploys and names the follow-ups at the end.</description>
           <defaultValue>false</defaultValue>
         </hudson.model.BooleanParameterDefinition>
         <hudson.model.BooleanParameterDefinition>
           <name>ADOPT_PICSURE_INTERNAL_TOKEN</name>
-          <description>Take PICSURE_INTERNAL_TOKEN from the shared picsure-dictionary.env and overwrite this stack&apos;s selected copies with it, instead of aborting when they differ. Requires RENDER_AUTH_HPDS, RENDER_OPEN_HPDS, RENDER_QUERY and RENDER_VISUALIZATION true for every copy that has to change, and each of those services must be redeployed afterwards. This is the follow-up for every other stack after a rotation. It cannot be combined with ROTATE_PICSURE_INTERNAL_TOKEN, and it aborts when the dictionary env holds no value to adopt.</description>
+          <description>Take PICSURE_INTERNAL_TOKEN from the shared picsure-dictionary.env and overwrite this stack&apos;s selected copies with it, instead of aborting when they differ. Requires RENDER_AUTH_HPDS, RENDER_QUERY and RENDER_VISUALIZATION true for every copy that has to change, and each of those services must be redeployed afterwards. Redeploy auth HPDS through PIC-SURE HPDS Auth Deploy with this stack&apos;s current DATA_S3_OBJECT_KEY and GENOMIC_DATASET_S3_OBJECT_KEY, never with blank keys. This is the follow-up for every other stack after a rotation. It cannot be combined with ROTATE_PICSURE_INTERNAL_TOKEN, and it aborts when the dictionary env holds no value to adopt.</description>
           <defaultValue>false</defaultValue>
         </hudson.model.BooleanParameterDefinition>
         <hudson.model.BooleanParameterDefinition>
@@ -135,6 +142,8 @@ No secret reaches the console. Terraform masks the content of every env file tha
     <hudson.tasks.Shell>
       <command>#!/bin/bash
 set -euo pipefail
+
+echo checks &gt; &quot;${WORKSPACE}/render-phase.txt&quot;
 
 source_scripts_folder=&quot;${JENKINS_HOME}/workspace/Bash_Functions/&quot;
 
@@ -223,12 +232,11 @@ if [ &quot;$render_logging&quot; = &quot;true&quot; ] || [ &quot;$render_gateway
 fi
 
 # PICSURE_INTERNAL_TOKEN is checked by the dictionary and the query service on /internal, and
-# presented by auth HPDS, open HPDS and visualization. picsure-dictionary.env has no stack segment,
-# so it is the one copy every stack reads. Each entry below is a per-stack consumer: the name of
-# its render flag, the flag&apos;s value, its rendered env object, and its template.
+# presented by auth HPDS and visualization. picsure-dictionary.env has no stack segment, so it is
+# the one copy every stack reads. Each entry below is a per-stack consumer: the name of its render
+# flag, the flag&apos;s value, its rendered env object, and its template.
 internal_token_stack_consumers=(
   &quot;RENDER_AUTH_HPDS|${render_auth_hpds}|configs/hpds/${TARGET_STACK}/auth-hpds.env|hpds-auth.env.tftpl&quot;
-  &quot;RENDER_OPEN_HPDS|${render_open_hpds}|configs/hpds/${TARGET_STACK}/open-hpds.env|hpds-open.env.tftpl&quot;
   &quot;RENDER_QUERY|${render_query}|configs/query/${TARGET_STACK}/query.env|query.env.tftpl&quot;
   &quot;RENDER_VISUALIZATION|${render_visualization}|configs/pic-sure-visualization/${TARGET_STACK}/visualization.env|visualization.env.tftpl&quot;
 )
@@ -267,12 +275,12 @@ if [ &quot;$rotate_logging_api_key&quot; = &quot;true&quot; ] &amp;&amp; [ &quot
   exit 1
 fi
 
-# The dictionary and the query service check PICSURE_INTERNAL_TOKEN, and auth HPDS, open HPDS and
+# The dictionary and the query service check PICSURE_INTERNAL_TOKEN, and auth HPDS and
 # visualization present it. A consumer left on the old value has its /internal calls rejected, or
 # rejects them: every PFB export on that stack ends in ERROR, and so does every /internal call
 # visualization makes to the query service.
 if [ &quot;$rotate_picsure_internal_token&quot; = &quot;true&quot; ] &amp;&amp; [ &quot;$all_internal_token_consumers_selected&quot; != &quot;true&quot; ]; then
-  echo &quot;Error: ROTATE_PICSURE_INTERNAL_TOKEN changes a value that the dictionary, auth HPDS, open HPDS, the query service and visualization share between them.&quot; &gt;&amp;2
+  echo &quot;Error: ROTATE_PICSURE_INTERNAL_TOKEN changes a value that the dictionary, auth HPDS, the query service and visualization share between them.&quot; &gt;&amp;2
   echo &quot;Set all of these true so they render together, then redeploy each: RENDER_DICTIONARY, ${internal_token_stack_flags}.&quot; &gt;&amp;2
   exit 1
 fi
@@ -407,8 +415,8 @@ resolve_template() {
   echo &quot;No S3 template found, using repo version of ${template_file}&quot;
 }
 
-resolve_hpds_template() {
-  local template_file=$1
+resolve_auth_hpds_template() {
+  local template_file=hpds-auth.env.tftpl
   local revision_sets_dictionary_url=false
 
   if grep -q &apos;^DICTIONARY_URL=&apos; &quot;templates/${template_file}&quot;; then
@@ -437,11 +445,11 @@ if [ &quot;$render_query&quot; = &quot;true&quot; ]; then
 fi
 
 if [ &quot;$render_auth_hpds&quot; = &quot;true&quot; ]; then
-  resolve_hpds_template &quot;hpds-auth.env.tftpl&quot;
+  resolve_auth_hpds_template
 fi
 
 if [ &quot;$render_open_hpds&quot; = &quot;true&quot; ]; then
-  resolve_hpds_template &quot;hpds-open.env.tftpl&quot;
+  resolve_template &quot;configs/hpds/templates&quot; &quot;hpds-open.env.tftpl&quot;
 fi
 
 if [ &quot;$render_visualization&quot; = &quot;true&quot; ]; then
@@ -809,7 +817,7 @@ read_rendered_internal_token() {
 # it yet. Every copy that holds a value has to hold the same one. Minting needs RENDER_DICTIONARY:
 # a value written only to one stack&apos;s env file is a value no other stack can read back, and the
 # next stack to render would mint a different one. For the same reason a selected template that
-# does not reference the token stops the run, and so does an infrastructure revision from before
+# does not assign the token stops the run, and so does an infrastructure revision from before
 # the token when it would rewrite an object that carries one now.
 picsure_internal_token=&quot;&quot;
 resolve_internal_token=false
@@ -858,9 +866,9 @@ fi
 
 if [ &quot;$resolve_internal_token&quot; = &quot;true&quot; ]; then
   for internal_token_template in &quot;${internal_token_selected_templates[@]}&quot;; do
-    if ! grep -q &apos;picsure_internal_token&apos; &quot;templates/${internal_token_template}&quot;; then
-      echo &quot;Error: templates/${internal_token_template} does not reference picsure_internal_token, so the env file it renders would carry no PICSURE_INTERNAL_TOKEN. Nothing could read the value back afterwards, and each stack would end up minting its own.&quot; &gt;&amp;2
-      echo &quot;The template in use predates the token. When the log above says the shared S3 template was used, add the PICSURE_INTERNAL_TOKEN line to it through Download and Upload PIC-SURE Configuration Template, then re-run this job.&quot; &gt;&amp;2
+    if ! grep -Eq &apos;^PICSURE_INTERNAL_TOKEN=.*\$\{[^}]*picsure_internal_token&apos; &quot;templates/${internal_token_template}&quot;; then
+      echo &quot;Error: templates/${internal_token_template} has no line that assigns PICSURE_INTERNAL_TOKEN from the picsure_internal_token variable, so the env file it renders would carry no PICSURE_INTERNAL_TOKEN. Nothing could read the value back afterwards, and each stack would end up minting its own.&quot; &gt;&amp;2
+      echo &quot;The template in use predates the token or names it only in a comment. When the log above says the shared S3 template was used, add the PICSURE_INTERNAL_TOKEN line to it through Download and Upload PIC-SURE Configuration Template, then re-run this job.&quot; &gt;&amp;2
       exit 1
     fi
   done
@@ -899,6 +907,7 @@ if [ &quot;$resolve_internal_token&quot; = &quot;true&quot; ]; then
     echo &quot;Error: s3://${stack_s3_bucket}/${internal_token_dictionary_key} and the env files rendered for stack ${TARGET_STACK} hold different values for PICSURE_INTERNAL_TOKEN.&quot; &gt;&amp;2
     if [ -n &quot;$internal_token_dictionary_value&quot; ]; then
       echo &quot;The dictionary env serves every stack, so its value is the one to keep. Re-run this job with ADOPT_PICSURE_INTERNAL_TOKEN and all of these true, then redeploy each: ${internal_token_stack_flags}.&quot; &gt;&amp;2
+      echo &quot;Run PIC-SURE HPDS Auth Deploy with this stack&apos;s current DATA_S3_OBJECT_KEY and GENOMIC_DATASET_S3_OBJECT_KEY, never with blank keys: a blank key makes the host fall back to the dataset it was provisioned with.&quot; &gt;&amp;2
     else
       echo &quot;The dictionary env carries no value to adopt. Run the Rotate PIC-SURE Stack Secrets job with ROTATE_PICSURE_INTERNAL_TOKEN to put one value back.&quot; &gt;&amp;2
     fi
@@ -916,7 +925,8 @@ if [ &quot;$resolve_internal_token&quot; = &quot;true&quot; ]; then
     picsure_internal_token=&quot;$generated_value&quot;
     picsure_internal_token_origin=generated
     if [ &quot;$rotate_picsure_internal_token&quot; != &quot;true&quot; ]; then
-      echo &quot;Warning: no rendered env file carried PICSURE_INTERNAL_TOKEN, so a new one was minted into the dictionary env that every stack shares. Redeploy the dictionary on every stack, and render and redeploy auth HPDS, open HPDS, the query service and visualization on every stack, before PFB exports and visualization&apos;s /internal calls to the query service can succeed.&quot; &gt;&amp;2
+      echo &quot;Warning: no rendered env file carried PICSURE_INTERNAL_TOKEN, so a new one was minted into the dictionary env that every stack shares. Redeploy the dictionary on every stack, and render and redeploy auth HPDS, the query service and visualization on every stack, before PFB exports and visualization&apos;s /internal calls to the query service can succeed.&quot; &gt;&amp;2
+      echo &quot;Warning: run each PIC-SURE HPDS Auth Deploy with that stack&apos;s current DATA_S3_OBJECT_KEY and GENOMIC_DATASET_S3_OBJECT_KEY, never with blank keys: a blank key makes the host fall back to the dataset it was provisioned with.&quot; &gt;&amp;2
     fi
   fi
 
@@ -984,6 +994,7 @@ fi
 
 terraform15 init -input=false
 
+echo upload &gt; &quot;${WORKSPACE}/render-phase.txt&quot;
 terraform15 apply &quot;${apply_args[@]}&quot;
 
 reset_role
@@ -991,7 +1002,17 @@ reset_role
       <configuredLocalRules/>
     </hudson.tasks.Shell>
   </builders>
-  <publishers/>
+  <publishers>
+    <hudson.tasks.ArtifactArchiver>
+      <artifacts>render-phase.txt</artifacts>
+      <allowEmptyArchive>true</allowEmptyArchive>
+      <onlyIfSuccessful>false</onlyIfSuccessful>
+      <fingerprint>false</fingerprint>
+      <defaultExcludes>true</defaultExcludes>
+      <caseSensitive>true</caseSensitive>
+      <followSymlinks>false</followSymlinks>
+    </hudson.tasks.ArtifactArchiver>
+  </publishers>
   <buildWrappers>
     <hudson.plugins.ws__cleanup.PreBuildCleanup plugin="ws-cleanup@0.46">
       <deleteDirs>false</deleteDirs>
