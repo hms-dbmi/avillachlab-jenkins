@@ -239,7 +239,7 @@ reset_world() {
     : > "$FAKE_AWS_LOG"
     : > "$FAKE_AWS_IDENTITY_LOG"
     : > "$FAKE_DOCKER_LOG"
-    unset AWS_PROFILE AWS_CONFIG_FILE FAKE_FAIL_COPY FAKE_FAIL_READ FAKE_FAIL_SOURCE_IDENTITY FAKE_NOOP_COPY FAKE_CORRUPT_COPY FAKE_LIST_DENIED FAKE_AWS_EAT_STDIN WS_SEED DEPLOY_TO_STAGING_STACK curated_datasets_s3_role IMPORT_BASH_OPTS
+    unset AWS_PROFILE AWS_CONFIG_FILE FAKE_FAIL_COPY FAKE_FAIL_READ FAKE_FAIL_SOURCE_IDENTITY FAKE_NOOP_COPY FAKE_CORRUPT_COPY FAKE_LIST_DENIED FAKE_AWS_EAT_STDIN WS_SEED DEPLOY_TO_STAGING_STACK curated_datasets_s3_role IMPORT_BASH_OPTS include_open_hpds
     # The Jenkins instance role: what every call that is not a source read must run as.
     export AWS_ACCESS_KEY_ID=AKIAINSTANCE AWS_SECRET_ACCESS_KEY=INSTANCESECRET AWS_SESSION_TOKEN=INSTANCETOKEN
 }
@@ -1860,6 +1860,94 @@ check "stage description: the old server-side-copy and instance-role-reads text 
 check "stage description: the trust policy of the source role must allow the deploy-account instance role" bash -c "grep -qF 'trust policy of curated-datasets-s3-role in account 515157839325 must allow the deploy-account instance role' '$T/import.desc'"
 check "stage description: the CLI gets the source credentials from the instance metadata (credential_source=Ec2InstanceMetadata), so IMDS must be reachable" bash -c "grep -qF 'credential_source=Ec2InstanceMetadata' '$T/import.desc' && grep -qF 'instance metadata service must be reachable from the Jenkins container' '$T/import.desc'"
 check "stage job: no names, task ids or workspace notes in the description or the shell step" bash -c "! grep -qiE 'thomas|umbrella|forgejo|local forge|claude|\bT[0-9]{2}[a-z]?\b' '$T/import.desc' '$T/import.sh'"
+
+# ================================================================ include_open_hpds=false: no open HPDS in this environment
+# drop_open_line : commit a build-spec.json without the source_destigmatized_dataset_s3_url line; the other lines keep their blame
+drop_open_line() {
+    (
+        cd "$REPO" || exit 1
+        export GIT_AUTHOR_DATE="2026-01-02T00:00:00Z" GIT_COMMITTER_DATE="2026-01-02T00:00:00Z"
+        grep -v source_destigmatized_dataset_s3_url build-spec.json > build-spec.json.new && mv build-spec.json.new build-spec.json
+        git commit -q -am "drop the open line"
+    )
+}
+
+reset_world
+cfu_repo "s3://example-bucket/legacy/final.tar" "s3://example-bucket/legacy/final.tar"
+stage_tar "$C1" javabins_rekeyed
+export include_open_hpds=false
+run_cfu
+[ "$rc" = 0 ] && ok "no open HPDS: CFU passes with only the auth variant staged" || { bad "no open HPDS: CFU auth only (rc=$rc)"; cat "$T/err"; }
+check "no open HPDS: CFU says the open variant is not checked" grep -qx "open: not checked (include_open_hpds is false)" "$T/out"
+check "no open HPDS: CFU writes the auth key" cfu_has datasetKey.txt "$C1"
+check "no open HPDS: CFU writes an empty open key" cfu_has destigmatizedDatasetKey.txt ""
+check "no open HPDS: CFU still writes the genomic key file" test -e "$REPO/genomicDatasetKey.txt"
+check "no open HPDS: CFU never looks for open data" bash -c "! grep -q destigmatized '$FAKE_AWS_LOG'"
+
+drop_open_line
+run_cfu
+[ "$rc" = 0 ] && ok "no open HPDS: CFU passes when build-spec.json has no source_destigmatized_dataset_s3_url line" || { bad "no open HPDS: CFU without the open line (rc=$rc)"; cat "$T/err"; }
+check "no open HPDS, no open line: the auth key is unchanged" cfu_has datasetKey.txt "$C1"
+
+rm -f "$FAKE_S3/$STACK/data/$C1/javabins_rekeyed.tar"
+rm -f "$REPO/datasetKey.txt" "$REPO/destigmatizedDatasetKey.txt" "$REPO/genomicDatasetKey.txt"
+run_cfu
+[ "$rc" = 1 ] && ok "no open HPDS: CFU fails when the auth variant is not staged" || { bad "no open HPDS: CFU auth missing (rc=$rc)"; cat "$T/err"; }
+check "no open HPDS: the auth ERROR points at HPDS_VARIANT=auth" grep -q "ERROR: auth dataset is not staged: deploy key $C1, .*HPDS_VARIANT=auth\$" "$T/err"
+check "no open HPDS: no ERROR for the open variant" test "$(grep -c 'open dataset' "$T/err")" = 0
+check "no open HPDS: a failed check writes no key files" cfu_no_keys
+
+reset_world
+cfu_repo "$PFX_A" "s3://example-bucket/unused/"
+stage_manifest "$C1" javabins_rekeyed
+export include_open_hpds=false
+run_cfu
+[ "$rc" = 0 ] && ok "no open HPDS: a dataset prefix does not need an identical open URL" || { bad "no open HPDS: prefix with another open URL (rc=$rc)"; cat "$T/err"; }
+
+reset_world
+cfu_repo "s3://example-bucket/legacy/final.tar" "s3://example-bucket/legacy/final.tar"
+stage_tar "$C1" javabins_rekeyed
+export include_open_hpds=true
+run_cfu
+[ "$rc" = 1 ] && grep -q "ERROR: open dataset is not staged: deploy key $C1" "$T/err" && ok "include_open_hpds=true: CFU still requires the open variant" || { bad "include_open_hpds=true: CFU (rc=$rc)"; cat "$T/err"; }
+
+make_legacy
+export include_open_hpds=false
+run_import both "s3://legacy-src/pheno/final.tar"
+[ "$rc" = 0 ] && ok "no open HPDS: stage both exits 0" || { bad "no open HPDS: stage both (rc=$rc)"; cat "$T/err"; }
+check "no open HPDS: stage both stages the auth tar and its fence mapping" test -f "$STAGE/javabins_rekeyed.tar" -a -f "$STAGE/fence_mapping.json"
+check "no open HPDS: stage both stages no open variant" test ! -e "$STAGE/destigmatized_javabins_rekeyed.tar" -a ! -e "$STAGE/destigmatized_javabins_rekeyed"
+check "no open HPDS: stage both says open was skipped" grep -qx "open: skipped (include_open_hpds is false)" "$T/out"
+check "no open HPDS: stage both never loads the ETL image" test "$(grep -c '^docker' "$FAKE_DOCKER_LOG")" = 0
+check "no open HPDS: stage both still ends with the Next line" test "$(tail -1 "$T/out")" = "Next: run Check For Updates (or wait for the scheduled run) to deploy."
+run_cfu_after_stage() { (cd "$T/ws" && stack_s3_bucket="$STACK" bash "$T/cfu.sh" > "$T/out" 2> "$T/err"); rc=$?; }
+run_cfu_after_stage
+[ "$rc" = 0 ] && ok "no open HPDS: CFU accepts what stage both staged" || { bad "no open HPDS: CFU after stage (rc=$rc)"; cat "$T/err"; }
+
+make_legacy
+export include_open_hpds=false
+cfu_repo "s3://legacy-src/pheno/final.tar" "s3://legacy-src/pheno/final.tar"
+drop_open_line
+run_import_in_repo auth
+[ "$rc" = 0 ] && ok "no open HPDS: stage auth works without a source_destigmatized_dataset_s3_url line" || { bad "no open HPDS: stage auth without the open line (rc=$rc)"; cat "$T/err"; }
+
+make_legacy
+export include_open_hpds=false
+run_import open "s3://legacy-src/pheno/final.tar"
+[ "$rc" != 0 ] && grep -q "REFUSED: HPDS_VARIANT=open, but include_open_hpds is false" "$T/err" && ok "no open HPDS: stage open is refused" || { bad "no open HPDS: stage open (rc=$rc)"; cat "$T/err"; }
+check "no open HPDS: a refused stage open touches nothing" test "$(grep -c 'aws s3 cp' "$FAKE_AWS_LOG")" = 0 -a ! -e "$STAGE"
+
+make_legacy
+export include_open_hpds=false DEPLOY_TO_STAGING_STACK=true
+run_import both "s3://legacy-src/pheno/final.tar"
+[ "$rc" != 0 ] && grep -q "REFUSED: DEPLOY_TO_STAGING_STACK=true also deploys HPDS open, but include_open_hpds is false" "$T/err" && ok "no open HPDS: DEPLOY_TO_STAGING_STACK=true is refused" || { bad "no open HPDS: staging deploy (rc=$rc)"; cat "$T/err"; }
+check "no open HPDS: a refused staging deploy stages nothing and writes no properties" test "$(grep -c 'aws s3 cp' "$FAKE_AWS_LOG")" = 0 -a ! -e "$T/ws/staging_deploy.properties"
+
+make_legacy
+export include_open_hpds=true
+run_import both "s3://legacy-src/pheno/final.tar"
+[ "$rc" = 0 ] && test -f "$STAGE/destigmatized_javabins_rekeyed.tar" && ok "include_open_hpds=true: stage both still stages the open variant" || { bad "include_open_hpds=true: stage both (rc=$rc)"; cat "$T/err"; }
+unset include_open_hpds DEPLOY_TO_STAGING_STACK
 
 if command -v shellcheck > /dev/null 2>&1; then
     check "shellcheck: stage shell step is clean" shellcheck -s bash "$T/import.sh"

@@ -21,6 +21,11 @@ fence_mapping.json is missing, this job copies data/&lt;auth key&gt;/javabins_re
 tar without fence_mapping.json is refused: restage it under a new deploy key (commit a change to the source URL lines of
 build-spec.json, then run this job).
 
+Environments without an open HPDS: when the controller global include_open_hpds is false, both and auth stage the auth variant only,
+and the source_destigmatized_dataset_s3_url line is not read. HPDS_VARIANT=open and DEPLOY_TO_STAGING_STACK=true are refused, because
+the staging deploy also deploys HPDS open. Deploy with Check For Updates, which reads the same global. When include_open_hpds is unset
+or has any other value, nothing changes.
+
 Source URL:
 - ends with .tar: legacy path (assume curated-datasets-s3-role, download, open: RemoveConceptFromMetadata in docker, re-tar, upload).
 - dataset prefix (ends with /, has manifest.json schema bdc-hpds-pheno-release/1): per-file staging. Each file of the variant is read
@@ -161,6 +166,19 @@ case &quot;${DEPLOY_TO_STAGING_STACK:-false}&quot; in
     *) refuse &quot;unknown DEPLOY_TO_STAGING_STACK &apos;${DEPLOY_TO_STAGING_STACK}&apos; (expected true or false)&quot; ;;
 esac
 
+if [ &quot;${include_open_hpds:-true}&quot; = false ]; then
+    open_hpds_enabled=false
+else
+    open_hpds_enabled=true
+fi
+
+if [ &quot;${open_hpds_enabled}&quot; = false ]; then
+    [ &quot;${HPDS_VARIANT}&quot; != open ] || refuse &quot;HPDS_VARIANT=open, but include_open_hpds is false: this environment runs no open HPDS&quot;
+    [ &quot;${deploy_to_staging}&quot; = false ] || refuse &quot;DEPLOY_TO_STAGING_STACK=true also deploys HPDS open, but include_open_hpds is false: stage with DEPLOY_TO_STAGING_STACK=false, then run Check For Updates&quot;
+    variants=&quot;auth&quot;
+    echo &quot;open: skipped (include_open_hpds is false)&quot;
+fi
+
 [ -n &quot;${stack_s3_bucket}&quot; ] || refuse &quot;stack_s3_bucket is not set&quot;
 [ -f build-spec.json ] || refuse &quot;build-spec.json not found in the release-control checkout&quot;
 
@@ -234,7 +252,9 @@ is_staged() {
 }
 # ---- end of shared block ----
 
-require_identical_dataset_urls
+if [ &quot;${open_hpds_enabled}&quot; = true ]; then
+    require_identical_dataset_urls
+fi
 
 sha256_of() {
     if command -v sha256sum &gt; /dev/null 2&gt;&amp;1; then
