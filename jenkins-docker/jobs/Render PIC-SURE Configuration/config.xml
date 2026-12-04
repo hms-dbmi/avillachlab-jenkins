@@ -23,9 +23,16 @@ operations.env carries no database password. It names the AWS Secrets Manager My
 
 The dictionary's DATASOURCE_URL and DATASOURCE_USERNAME are never minted. Each is read back out of the rendered picsure-dictionary.env, falls back to the controller global the dictionary image was built from when the object does not carry it (database_psql_host_address and database_psql_app_user_secret_name), and stops the run only when both sources are empty.
 
-No secret reaches the console. Terraform masks the content of every env file that carries one in the auto-approved plan, and picsure-dictionary.env is one of them: LOGGING_API_KEY and PICSURE_INTERNAL_TOKEN are sensitive inputs, so its content prints as (sensitive value). This job reports only whether each shared value was reused or generated, never the value.</description>
+No secret reaches the console. Terraform masks the content of every env file that carries one in the auto-approved plan, and picsure-dictionary.env is one of them: LOGGING_API_KEY and PICSURE_INTERNAL_TOKEN are sensitive inputs, so its content prints as (sensitive value). This job reports only whether each shared value was reused or generated, never the value.
+
+Each build archives render-phase.txt, which reads checks until the run is about to upload and upload from then on. Rotate PIC-SURE Stack Secrets reads it from a failed render to tell a render that stopped in its checks, with nothing written to S3, from one that may have written some env files and not others.</description>
   <keepDependencies>false</keepDependencies>
   <properties>
+    <hudson.plugins.copyartifact.CopyArtifactPermissionProperty plugin="copyartifact@705.v5295cffec284">
+      <projectNameList>
+        <string>Rotate PIC-SURE Stack Secrets</string>
+      </projectNameList>
+    </hudson.plugins.copyartifact.CopyArtifactPermissionProperty>
     <hudson.model.ParametersDefinitionProperty>
       <parameterDefinitions>
         <hudson.model.StringParameterDefinition>
@@ -135,6 +142,8 @@ No secret reaches the console. Terraform masks the content of every env file tha
     <hudson.tasks.Shell>
       <command>#!/bin/bash
 set -euo pipefail
+
+echo checks &gt; &quot;${WORKSPACE}/render-phase.txt&quot;
 
 source_scripts_folder=&quot;${JENKINS_HOME}/workspace/Bash_Functions/&quot;
 
@@ -985,6 +994,7 @@ fi
 
 terraform15 init -input=false
 
+echo upload &gt; &quot;${WORKSPACE}/render-phase.txt&quot;
 terraform15 apply &quot;${apply_args[@]}&quot;
 
 reset_role
@@ -992,7 +1002,17 @@ reset_role
       <configuredLocalRules/>
     </hudson.tasks.Shell>
   </builders>
-  <publishers/>
+  <publishers>
+    <hudson.tasks.ArtifactArchiver>
+      <artifacts>render-phase.txt</artifacts>
+      <allowEmptyArchive>true</allowEmptyArchive>
+      <onlyIfSuccessful>false</onlyIfSuccessful>
+      <fingerprint>false</fingerprint>
+      <defaultExcludes>true</defaultExcludes>
+      <caseSensitive>true</caseSensitive>
+      <followSymlinks>false</followSymlinks>
+    </hudson.tasks.ArtifactArchiver>
+  </publishers>
   <buildWrappers>
     <hudson.plugins.ws__cleanup.PreBuildCleanup plugin="ws-cleanup@0.46">
       <deleteDirs>false</deleteDirs>

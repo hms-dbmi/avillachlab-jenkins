@@ -22,7 +22,7 @@ ROTATE_STACK_SECRETS changes AGGREGATE_OBFUSCATION_SALT, so this stack&apos;s re
 
 PICSURE_INTERNAL_TOKEN is one value for every stack, like LOGGING_API_KEY: the dictionary reads it from the stackless configs/picsure-dictionary/picsure-dictionary.env, and each stack&apos;s auth HPDS, query service and visualization read it from their own auth-hpds.env, query.env and visualization.env. Auth HPDS presents it to the dictionary, and visualization presents it to the query service. ROTATE_PICSURE_INTERNAL_TOKEN renders all four files for the selected stack with a new value, then redeploys that stack&apos;s dictionary, query service, visualization and auth HPDS. The auth HPDS deploy runs last. DATA_S3_OBJECT_KEY and GENOMIC_DATASET_S3_OBJECT_KEY are required with this flag and the run refuses to start without them: the auth HPDS host treats an empty key as the dataset it was provisioned with, and would roll a stack whose data was deployed since then back to it. Every other stack is left as a manual tail, and the job says so when it finishes: run Render PIC-SURE Configuration there with RENDER_AUTH_HPDS, RENDER_QUERY, RENDER_VISUALIZATION and ADOPT_PICSURE_INTERNAL_TOKEN true, at the infrastructure revision that stack runs, then one PIC-SURE Wildfly Stack Deploy run with DEPLOY_DICTIONARY, DEPLOY_QUERY and DEPLOY_VISUALIZATION true, followed by PIC-SURE HPDS Auth Deploy with that stack&apos;s current DATA_S3_OBJECT_KEY and GENOMIC_DATASET_S3_OBJECT_KEY. That job calls both keys optional, but never run it with a blank key: the host would fall back to the dataset it was provisioned with. Until then that stack keeps working on the old value, because all four of its containers still hold it. Redeploying only some of the four there ends its PFB exports in ERROR or makes its query service reject visualization&apos;s /internal calls. Every render there that includes the dictionary, auth HPDS, the query service or visualization aborts on the mismatch until the adopt run is done, and that covers the Deployment Pipeline, PIC-SURE Pipeline Build and Deploy when it includes visualization, the dictionary, auth HPDS, query service and visualization Build and Deploy jobs, and a stack secrets or LOGGING_API_KEY rotation on that stack. A PICSURE_INTERNAL_TOKEN rotation there is not stopped: it mints without reading the old copies back, so it succeeds and changes the value for every stack again. Expect an outage on the selected stack, the live stack included when it is the one selected. The auth HPDS redeploy fails every authorized query there while the container reloads. PFB exports fail for longer, from the dictionary deploy until the auth HPDS deploy has finished. When LOGGING_API_KEY rotates in the same run the logging deploy sits between the two, so the window covers it as well. The query service and visualization restart inside the Wildfly stack deploy, the query service first, and the query service rejects visualization&apos;s /internal calls until visualization has restarted too.
 
-If a run stops after the render, whichever flags were set, the new values are already in S3 and a rerun would mint new ones on top of them. The job then ends by naming exactly the uploads and deploys that are still owed, to be run by hand in the order given. A render that fails partway is the opposite case: some env files may already hold the new values while the others still hold the old ones. The job then says to run the rotation again, and until that run has finished to deploy none of the services it renders on the selected stack and, when the dictionary env was part of the render, no dictionary on any stack.
+If a run stops after the render, whichever flags were set, the new values are already in S3 and a rerun would mint new ones on top of them. The job then ends by naming exactly the uploads and deploys that are still owed, to be run by hand in the order given. A render that fails partway is the opposite case: some env files may already hold the new values while the others still hold the old ones. The job then says to run the rotation again, and until that run has finished to deploy none of the services it renders on the selected stack and, when the dictionary env was part of the render, no dictionary on any stack. A render that fails in its checks, before it uploads anything, changed nothing in S3, so the job only reports the render failure. It tells the two apart from the render-phase.txt that the render build archives, and when that file cannot be read it treats the render as having started to upload.
 
 TOKEN_INTROSPECTION_TOKEN is not rotated here. PSAMA holds it in the application table and validates every stack&apos;s gateway against that single row, so unlike everything above it is genuinely fleet-wide. It is minted by Update PIC-SURE Token Introspection Token.</description>
   <keepDependencies>false</keepDependencies>
@@ -89,6 +89,25 @@ def psamaUploaded = false
 def wildflyDeployed = false
 def loggingDeployed = false
 def hpdsAuthDeployed = false
+
+/**
+ * Reads the render-phase.txt that a failed Render PIC-SURE Configuration build archived, which
+ * says checks until that build is about to upload and upload from then on.
+ *
+ * @param renderBuildNumber the number of the failed Render PIC-SURE Configuration build
+ * @return false only when the file was copied and says checks, so nothing reached S3; true when
+ *         it says upload or could not be read, since some env files may then hold new values
+ */
+def renderReachedUpload(renderBuildNumber) {
+    def phaseDirectory = &quot;render-phase-${renderBuildNumber}&quot;
+    try {
+        copyArtifacts filter: &apos;render-phase.txt&apos;, projectName: &apos;Render PIC-SURE Configuration&apos;, selector: specific(&quot;&quot; + renderBuildNumber), target: phaseDirectory
+        return readFile(&quot;${phaseDirectory}/render-phase.txt&quot;).trim() != &apos;checks&apos;
+    } catch (phaseUnreadable) {
+        echo &quot;Could not read render-phase.txt from Render PIC-SURE Configuration #${renderBuildNumber}, so this run assumes the render may have uploaded: ${phaseUnreadable.message}&quot;
+        return true
+    }
+}
 
 pipeline {
     agent any
@@ -170,7 +189,7 @@ pipeline {
 
                     lock(&quot;stack-${targetStack}&quot;) {
                         rotationRenderStarted = true
-                        build job: &apos;Render PIC-SURE Configuration&apos;, parameters: [
+                        def render = build job: &apos;Render PIC-SURE Configuration&apos;, propagate: false, parameters: [
                             [$class: &apos;StringParameterValue&apos;, name: &apos;S3_BUCKET_NAME&apos;, value: params.S3_BUCKET_NAME],
                             [$class: &apos;StringParameterValue&apos;, name: &apos;INFRASTRUCTURE_GIT_HASH&apos;, value: infrastructureGitHash],
                             [$class: &apos;StringParameterValue&apos;, name: &apos;TARGET_STACK&apos;, value: targetStack],
@@ -186,6 +205,10 @@ pipeline {
                             [$class: &apos;BooleanParameterValue&apos;, name: &apos;ROTATE_LOGGING_API_KEY&apos;, value: rotateLogging],
                             [$class: &apos;BooleanParameterValue&apos;, name: &apos;ROTATE_PICSURE_INTERNAL_TOKEN&apos;, value: rotateInternalToken]
                         ]
+                        if (render.result != &apos;SUCCESS&apos;) {
+                            rotationRenderStarted = renderReachedUpload(render.number)
+                            error(&quot;Render PIC-SURE Configuration #${render.number} finished with status ${render.result}.&quot;)
+                        }
                         rotationRendered = true
 
                         if (rotateLogging) {
