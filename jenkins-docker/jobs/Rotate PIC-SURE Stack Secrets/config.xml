@@ -16,7 +16,7 @@ Why the redeploy is not optional: containers bake their env at create time. A ro
 
 With ROTATE_LOGGING_API_KEY, expect a short window between the Wildfly deploy and the logging deploy where the services already present the new key and pic-sure-logging still checks the old one. One key covers every service, so the two sides cannot cut over at the same instant; the window is a cost of the single-key design rather than a defect.
 
-ROTATE_LOGGING_API_KEY also refreshes PSAMA: it runs Upload PSAMA Configuration with REFRESH_LOGGING_KEY, which writes the new key into the shared psama.env, then redeploys PSAMA with the other services. It leaves a manual tail, and the job says so when it finishes. Render and redeploy the gateway, operations and visualization on every other stack. The frontend reads LOGGING_API_KEY from configs/pic-sure-frontend/&lt;target_stack&gt;/bdc.env, which is uploaded by hand and not rendered here. Download the rendered configs/pic-sure-logging/logging.env to read the new key, then for each stack download its bdc.env through Download PIC-SURE-Frontend Configuration, set LOGGING_API_KEY to match, upload it and redeploy the frontend. Until then those services&apos; audit events are dropped. The key is never printed to this job&apos;s console.
+ROTATE_LOGGING_API_KEY also refreshes PSAMA: it runs Upload PSAMA Configuration with REFRESH_LOGGING_KEY, which writes the new key into the shared psama.env, then redeploys PSAMA with the other services. It leaves a manual tail, and the job says so when it finishes. Render and redeploy the gateway, operations and visualization on every other stack. The frontend reads LOGGING_API_KEY from configs/pic-sure-frontend/bdc.env, which every stack shares and which is uploaded by hand and not rendered here. Download the rendered configs/pic-sure-logging/logging.env to read the new key, then download bdc.env through Download PIC-SURE-Frontend Configuration, set LOGGING_API_KEY to match, upload it once and redeploy the frontend on every stack. Until then those services&apos; audit events are dropped. The key is never printed to this job&apos;s console.
 
 ROTATE_STACK_SECRETS changes AGGREGATE_OBFUSCATION_SALT, so this stack&apos;s reported aggregate counts shift for queries run before and after. The two stacks already carry different salts and report slightly different counts for the same query; that is a property of per-stack salts rather than a fault.
 
@@ -44,7 +44,7 @@ TOKEN_INTROSPECTION_TOKEN is not rotated here. PSAMA holds it in the application
         </hudson.model.BooleanParameterDefinition>
         <hudson.model.BooleanParameterDefinition>
           <name>ROTATE_LOGGING_API_KEY</name>
-          <description>Mint a new LOGGING_API_KEY. Pulls in operations, visualization, dictionary, PSAMA and pic-sure-logging alongside the gateway on this stack, and redeploys them. The key is shared by every stack, so it leaves manual steps for the other stacks and every frontend bdc.env; see the job description.</description>
+          <description>Mint a new LOGGING_API_KEY. Pulls in operations, visualization, dictionary, PSAMA and pic-sure-logging alongside the gateway on this stack, and redeploys them. The key is shared by every stack, so it leaves manual steps for the other stacks and the frontend bdc.env; see the job description.</description>
           <defaultValue>false</defaultValue>
         </hudson.model.BooleanParameterDefinition>
         <hudson.model.BooleanParameterDefinition>
@@ -237,7 +237,7 @@ pipeline {
                             ]
                             loggingDeployed = true
 
-                            echo &quot;LOGGING_API_KEY was rotated for every stack. Render and redeploy gateway, operations and visualization on each other stack, and update every stack&apos;s configs/pic-sure-frontend/&lt;stack&gt;/bdc.env and redeploy its frontend, or their audit events are dropped.&quot;
+                            echo &quot;LOGGING_API_KEY was rotated for every stack. Render and redeploy gateway, operations and visualization on each other stack, and update the shared configs/pic-sure-frontend/bdc.env and redeploy the frontend on every stack, or their audit events are dropped.&quot;
                         }
 
                         if (rotateInternalToken) {

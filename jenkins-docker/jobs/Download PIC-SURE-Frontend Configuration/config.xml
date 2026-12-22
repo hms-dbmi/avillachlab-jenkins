@@ -1,22 +1,9 @@
 <?xml version='1.1' encoding='UTF-8'?>
 <project>
   <actions/>
-  <description>Downloads one stack&apos;s bdc.env and the shared configuration.json into configs/, for editing and re-upload through Upload PIC-SURE-Frontend Configuration. bdc.env is per stack, so the choice matters; configuration.json is the same file for every stack.</description>
+  <description>Downloads the bdc.env and configuration.json that every stack&apos;s frontend uses into configs/, for editing and re-upload through Upload PIC-SURE-Frontend Configuration. Both come from configs/pic-sure-frontend/, which has no stack segment. While the shared bdc.env does not exist yet, the job falls back to the live stack&apos;s configs/pic-sure-frontend/&lt;stack&gt;/bdc.env from before the move, and uploading it back writes the shared copy.</description>
   <keepDependencies>false</keepDependencies>
-  <properties>
-    <hudson.model.ParametersDefinitionProperty>
-      <parameterDefinitions>
-        <hudson.model.ChoiceParameterDefinition>
-          <name>TARGET_STACK</name>
-          <description>Which stack&apos;s bdc.env to act on. Based on selection we determine if is a or b stack. configuration.json is shared by both stacks and is not affected by this choice.</description>
-          <choices>
-            <string>staging</string>
-            <string>live</string>
-          </choices>
-        </hudson.model.ChoiceParameterDefinition>
-      </parameterDefinitions>
-    </hudson.model.ParametersDefinitionProperty>
-  </properties>
+  <properties/>
   <scm class="hudson.scm.NullSCM"/>
   <canRoam>true</canRoam>
   <disabled>false</disabled>
@@ -44,28 +31,26 @@ for script_file in &quot;$source_scripts_folder&quot;*.sh; do
 done
 
 
-: &quot;${TARGET_STACK:?TARGET_STACK is required}&quot;
-target_stack=$(get_stack &quot;$TARGET_STACK&quot;)
-echo &quot;Resolved TARGET_STACK ${TARGET_STACK} to stack ${target_stack}&quot;
-
 mkdir -p configs
-if aws s3 --sse=AES256 cp &quot;s3://$stack_s3_bucket/configs/pic-sure-frontend/$target_stack/bdc.env&quot; configs/bdc.env &gt;/dev/null 2&gt;&amp;1; then
-  echo &quot;Downloaded configs/pic-sure-frontend/$target_stack/bdc.env&quot;
-elif aws s3 --sse=AES256 cp &quot;s3://$stack_s3_bucket/configs/pic-sure-frontend/bdc.env&quot; configs/bdc.env &gt;/dev/null 2&gt;&amp;1; then
-  echo &quot;WARNING: this stack has no per-stack bdc.env yet; downloaded the pre-migration configs/pic-sure-frontend/bdc.env instead.&quot; &gt;&amp;2
-  echo &quot;WARNING: uploading it back through Upload PIC-SURE-Frontend Configuration with TARGET_STACK=$TARGET_STACK completes the migration for this stack.&quot; &gt;&amp;2
+if aws s3 --sse=AES256 cp &quot;s3://$stack_s3_bucket/configs/pic-sure-frontend/bdc.env&quot; configs/bdc.env &gt;/dev/null 2&gt;&amp;1; then
+  echo &quot;Downloaded configs/pic-sure-frontend/bdc.env&quot;
 else
-  echo &quot;ERROR: no bdc.env found for stack $target_stack.&quot; &gt;&amp;2
-  echo &quot;ERROR:   looked for s3://$stack_s3_bucket/configs/pic-sure-frontend/$target_stack/bdc.env&quot; &gt;&amp;2
-  echo &quot;ERROR:   and        s3://$stack_s3_bucket/configs/pic-sure-frontend/bdc.env&quot; &gt;&amp;2
-  echo &quot;ERROR:&quot; &gt;&amp;2
-  echo &quot;ERROR: There is nothing to download. To create one:&quot; &gt;&amp;2
-  echo &quot;ERROR:   1. Run this job against a stack that does have a bdc.env, or copy .env.example&quot; &gt;&amp;2
-  echo &quot;ERROR:      from the PIC-SURE-Frontend repository.&quot; &gt;&amp;2
-  echo &quot;ERROR:   2. Set LOGGING_API_KEY to the value in the rendered&quot; &gt;&amp;2
-  echo &quot;ERROR:      configs/pic-sure-logging/logging.env, which every stack shares.&quot; &gt;&amp;2
-  echo &quot;ERROR:   3. Upload it with &apos;Upload PIC-SURE-Frontend Configuration&apos;, TARGET_STACK=$TARGET_STACK.&quot; &gt;&amp;2
-  exit 1
+  live_stack=$(get_stack live)
+  if aws s3 --sse=AES256 cp &quot;s3://$stack_s3_bucket/configs/pic-sure-frontend/$live_stack/bdc.env&quot; configs/bdc.env &gt;/dev/null 2&gt;&amp;1; then
+    echo &quot;WARNING: the shared configs/pic-sure-frontend/bdc.env does not exist yet; downloaded the live stack&apos;s configs/pic-sure-frontend/$live_stack/bdc.env instead.&quot; &gt;&amp;2
+    echo &quot;WARNING: uploading it back through Upload PIC-SURE-Frontend Configuration writes the shared copy that every stack reads.&quot; &gt;&amp;2
+  else
+    echo &quot;ERROR: no bdc.env found.&quot; &gt;&amp;2
+    echo &quot;ERROR:   looked for s3://$stack_s3_bucket/configs/pic-sure-frontend/bdc.env&quot; &gt;&amp;2
+    echo &quot;ERROR:   and        s3://$stack_s3_bucket/configs/pic-sure-frontend/$live_stack/bdc.env&quot; &gt;&amp;2
+    echo &quot;ERROR:&quot; &gt;&amp;2
+    echo &quot;ERROR: There is nothing to download. To create one:&quot; &gt;&amp;2
+    echo &quot;ERROR:   1. Copy .env.example from the PIC-SURE-Frontend repository.&quot; &gt;&amp;2
+    echo &quot;ERROR:   2. Set LOGGING_API_KEY to the value in the rendered&quot; &gt;&amp;2
+    echo &quot;ERROR:      configs/pic-sure-logging/logging.env, which every stack shares.&quot; &gt;&amp;2
+    echo &quot;ERROR:   3. Upload it with &apos;Upload PIC-SURE-Frontend Configuration&apos;.&quot; &gt;&amp;2
+    exit 1
+  fi
 fi
 aws s3 --sse=AES256 cp &quot;s3://$stack_s3_bucket/configs/pic-sure-frontend/configuration.json&quot; configs/configuration.json
 </command>
