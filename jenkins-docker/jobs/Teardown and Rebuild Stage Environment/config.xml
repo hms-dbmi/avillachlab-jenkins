@@ -195,7 +195,7 @@ else
   echo &quot;Error:      RENDER_LOGGING, RENDER_GATEWAY, RENDER_OPERATIONS, RENDER_VISUALIZATION and&quot; &gt;&amp;2
   echo &quot;Error:      RENDER_DICTIONARY all true. That mints the shared key and writes&quot; &gt;&amp;2
   echo &quot;Error:      configs/pic-sure-logging/logging.env; the five must render together so they agree on it.&quot; &gt;&amp;2
-  echo &quot;Error:   2. Update configs/pic-sure-frontend/${target_stack}/bdc.env with the same key via&quot; &gt;&amp;2
+  echo &quot;Error:   2. Update configs/pic-sure-frontend/bdc.env with the same key via&quot; &gt;&amp;2
   echo &quot;Error:      &apos;Upload PIC-SURE-Frontend Configuration&apos;, or the frontend&apos;s audit events are dropped.&quot; &gt;&amp;2
   echo &quot;Error:   3. Re-run this job.&quot; &gt;&amp;2
   echo &quot;That object is hand-maintained (there is no terraform template for it); confirm it exists, then re-run this job.&quot; &gt;&amp;2
