@@ -14,6 +14,7 @@
             <string>Operations</string>
             <string>Query</string>
             <string>MCP</string>
+            <string>AI Service</string>
             <string>HPDS Auth</string>
             <string>HPDS Open</string>
             <string>Visualization</string>
@@ -78,6 +79,10 @@ case &quot;$SERVICE&quot; in
     MCP)
         template_file=&quot;mcp.env.tftpl&quot;
         template_prefix=&quot;configs/mcp/templates&quot;
+        ;;
+    &quot;AI Service&quot;)
+        template_file=&quot;ai-service.env.tftpl&quot;
+        template_prefix=&quot;configs/ai-service/templates&quot;
         ;;
     &quot;HPDS Auth&quot;)
         template_file=&quot;hpds-auth.env.tftpl&quot;

@@ -1,0 +1,103 @@
+<?xml version='1.1' encoding='UTF-8'?>
+<project>
+  <actions/>
+  <description>Builds the image the AI workbench runs model-written code in, and uploads one tarball to both stacks. Run it by hand, only when the sandbox-image directory of pic-sure-ai-service changes. Requires a prior successful &apos;PIC-SURE Maven Build&apos; for TARGET_STACK, whose checkout it builds from.
+
+Every build has a new image ID, and the deploy refuses a sandbox image that is not the pinned one. After a run, set the ai_workbench_sandbox_image global to the ID this job prints, run &apos;Update Jenkins global config.xml on s3&apos;, then render and deploy the AI service on each stack. Until then the running service is untouched, but a deploy or a rebuild with the workbench on is refused.</description>
+  <keepDependencies>false</keepDependencies>
+  <properties>
+    <hudson.model.ParametersDefinitionProperty>
+      <parameterDefinitions>
+        <hudson.model.ChoiceParameterDefinition>
+          <name>TARGET_STACK</name>
+          <description>The stack whose PIC-SURE Maven Build checkout to build from. The image goes to both stacks either way.</description>
+          <choices>
+            <string>staging</string>
+            <string>live</string>
+          </choices>
+        </hudson.model.ChoiceParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>S3_BUCKET_NAME</name>
+          <defaultValue>${stack_s3_bucket}</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+      </parameterDefinitions>
+    </hudson.model.ParametersDefinitionProperty>
+  </properties>
+  <scm class="hudson.scm.NullSCM"/>
+  <canRoam>true</canRoam>
+  <disabled>false</disabled>
+  <blockBuildWhenDownstreamBuilding>false</blockBuildWhenDownstreamBuilding>
+  <blockBuildWhenUpstreamBuilding>false</blockBuildWhenUpstreamBuilding>
+  <jdk>(System)</jdk>
+  <triggers/>
+  <concurrentBuild>false</concurrentBuild>
+  <builders>
+    <hudson.tasks.Shell>
+      <command>#!/usr/bin/env bash
+set -euo pipefail
+
+source_scripts_folder=&quot;${JENKINS_HOME}/workspace/Bash_Functions/&quot;
+shopt -s nullglob
+for script_file in &quot;${source_scripts_folder}&quot;*.sh; do
+  chmod +x &quot;${script_file}&quot; || true
+  if [[ -f &quot;${script_file}&quot; &amp;&amp; -x &quot;${script_file}&quot; ]]; then
+    echo &quot;sourcing ${script_file}&quot;
+    source &quot;${script_file}&quot;
+  fi
+done
+shopt -u nullglob
+
+for fn in get_stack; do
+  if ! command -v &quot;${fn}&quot; &gt;/dev/null 2&gt;&amp;1; then
+    echo &quot;ERROR: required function &apos;${fn}&apos; is not loaded from ${source_scripts_folder}&quot; &gt;&amp;2
+    exit 1
+  fi
+done
+
+: &quot;${TARGET_STACK:?TARGET_STACK is required}&quot;
+: &quot;${S3_BUCKET_NAME:?S3_BUCKET_NAME is required}&quot;
+
+source_stack=&quot;$(get_stack &quot;$TARGET_STACK&quot;)&quot;
+staging_stack=&quot;$(get_stack staging)&quot;
+live_stack=&quot;$(get_stack live)&quot;
+
+sandbox_dir=&quot;/var/jenkins_home/workspace/PIC-SURE Maven Build - ${source_stack}/services/pic-sure-ai-service/sandbox-image&quot;
+if [[ ! -x &quot;$sandbox_dir/scripts/build-image.sh&quot; ]]; then
+  echo &quot;ERROR: $sandbox_dir has no build script. Run &apos;PIC-SURE Maven Build&apos; for stack ${source_stack} with a pic-sure ref that has the AI service.&quot; &gt;&amp;2
+  exit 1
+fi
+
+SBX_TARBALL=&quot;$WORKSPACE/pic-sure-sandbox.tar&quot; &quot;$sandbox_dir/scripts/build-image.sh&quot; docker
+
+# The host loads the tarball with Podman, whose image ID is the digest of the config inside it. Docker can report a
+# different ID for the same image, depending on its image store, so read the digest from the tarball.
+image_config=&quot;$(tar -xOf pic-sure-sandbox.tar manifest.json | jq -r &apos;.[0].Config&apos;)&quot;
+image_id=&quot;$(basename &quot;$image_config&quot; .json)&quot;
+if [[ ! &quot;$image_id&quot; =~ ^[0-9a-f]{64}$ ]]; then
+  echo &quot;ERROR: could not read the image ID from the tarball (config: ${image_config}).&quot; &gt;&amp;2
+  exit 1
+fi
+
+gzip -f pic-sure-sandbox.tar
+for stack in &quot;$staging_stack&quot; &quot;$live_stack&quot;; do
+  aws s3 --sse=AES256 cp pic-sure-sandbox.tar.gz &quot;s3://$S3_BUCKET_NAME/$stack/containers/pic-sure-sandbox.tar.gz&quot;
+done
+rm -f pic-sure-sandbox.tar.gz
+
+echo &quot;Uploaded to stacks ${staging_stack} and ${live_stack}.&quot;
+echo &quot;Set the ai_workbench_sandbox_image global to: sha256:${image_id}&quot;
+</command>
+      <configuredLocalRules/>
+    </hudson.tasks.Shell>
+  </builders>
+  <publishers/>
+  <buildWrappers>
+    <hudson.plugins.ws__cleanup.PreBuildCleanup plugin="ws-cleanup@0.49">
+      <deleteDirs>false</deleteDirs>
+      <cleanupParameter></cleanupParameter>
+      <externalDelete></externalDelete>
+      <disableDeferredWipeout>false</disableDeferredWipeout>
+    </hudson.plugins.ws__cleanup.PreBuildCleanup>
+  </buildWrappers>
+</project>

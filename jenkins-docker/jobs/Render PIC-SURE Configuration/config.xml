@@ -35,7 +35,9 @@ mcp.env also carries MCP_ADAPTER_PYTHON_MIN_VERSION and MCP_ADAPTER_R_TAG, taken
 
 No secret reaches the console. Terraform masks the content of every env file that carries one in the auto-approved plan, and picsure-dictionary.env is one of them: LOGGING_API_KEY and PICSURE_INTERNAL_TOKEN are sensitive inputs, so its content prints as (sensitive value). This job reports only whether each shared value was reused or generated, never the value.
 
-Each build archives render-phase.txt, which reads checks until the run is about to upload and upload from then on. Rotate PIC-SURE Stack Secrets reads it from a failed render to tell a render that stopped in its checks, with nothing written to S3, from one that may have written some env files and not others.</description>
+Each build archives render-phase.txt, which reads checks until the run is about to upload and upload from then on. Rotate PIC-SURE Stack Secrets reads it from a failed render to tell a render that stopped in its checks, with nothing written to S3, from one that may have written some env files and not others.
+
+pic-sure-ai-service runs only on a stack built while the include_ai_service controller global was true. AI_SERVICE_TOKEN is shared by it and the gateway, and works like MCP_SERVICE_TOKEN above. These optional globals fill in the rest, and all are off or use the infrastructure revision&apos;s default when unset: ai_service_enabled (the chat), ai_service_bedrock_model_id, ai_workbench_enabled, ai_workbench_sandbox_image (the ID PIC-SURE AI Sandbox Image prints) and mcp_enabled (written to mcp.env, and needed by the chat). While include_ai_service is true, pic-sure-ai-service is also a consumer of LOGGING_API_KEY.</description>
   <keepDependencies>false</keepDependencies>
   <properties>
     <hudson.plugins.copyartifact.CopyArtifactPermissionProperty plugin="copyartifact@705.v5295cffec284">
@@ -82,6 +84,11 @@ Each build archives render-phase.txt, which reads checks until the run is about 
           <defaultValue>false</defaultValue>
         </hudson.model.BooleanParameterDefinition>
         <hudson.model.BooleanParameterDefinition>
+          <name>RENDER_AI_SERVICE</name>
+          <description>Render and upload the ai-service env file</description>
+          <defaultValue>false</defaultValue>
+        </hudson.model.BooleanParameterDefinition>
+        <hudson.model.BooleanParameterDefinition>
           <name>RENDER_AUTH_HPDS</name>
           <description>Render and upload the auth HPDS env file</description>
           <defaultValue>false</defaultValue>
@@ -109,6 +116,11 @@ Each build archives render-phase.txt, which reads checks until the run is about 
         <hudson.model.BooleanParameterDefinition>
           <name>ROTATE_STACK_SECRETS</name>
           <description>Mint new PICSURE_APPLICATION_TOKEN, QUERY_SERVICE_INTERNAL_TOKEN and AGGREGATE_OBFUSCATION_SALT values instead of reusing the rendered ones. All three live in per-stack objects, so this reaches TARGET_STACK and no other stack. It requires RENDER_GATEWAY, RENDER_OPERATIONS and RENDER_QUERY all true, and those three services must be redeployed afterwards. Use the Rotate PIC-SURE Stack Secrets job, which pairs the mint with the redeploys.</description>
+          <defaultValue>false</defaultValue>
+        </hudson.model.BooleanParameterDefinition>
+        <hudson.model.BooleanParameterDefinition>
+          <name>ROTATE_AI_SERVICE_TOKEN</name>
+          <description>Mint a new AI_SERVICE_TOKEN and carry the old one into AI_SERVICE_TOKEN_PREVIOUS in the gateway env. Needs RENDER_GATEWAY and RENDER_AI_SERVICE. Use the Rotate PIC-SURE Stack Secrets job, which also does the redeploys.</description>
           <defaultValue>false</defaultValue>
         </hudson.model.BooleanParameterDefinition>
         <hudson.model.BooleanParameterDefinition>
@@ -207,6 +219,7 @@ render_gateway=&quot;${RENDER_GATEWAY:-false}&quot;
 render_operations=&quot;${RENDER_OPERATIONS:-false}&quot;
 render_query=&quot;${RENDER_QUERY:-false}&quot;
 render_mcp=&quot;${RENDER_MCP:-false}&quot;
+render_ai_service=&quot;${RENDER_AI_SERVICE:-false}&quot;
 render_auth_hpds=&quot;${RENDER_AUTH_HPDS:-false}&quot;
 render_open_hpds=&quot;${RENDER_OPEN_HPDS:-false}&quot;
 render_visualization=&quot;${RENDER_VISUALIZATION:-false}&quot;
@@ -215,6 +228,7 @@ render_dictionary=&quot;${RENDER_DICTIONARY:-false}&quot;
 rotate_stack_secrets=&quot;${ROTATE_STACK_SECRETS:-false}&quot;
 rotate_logging_api_key=&quot;${ROTATE_LOGGING_API_KEY:-false}&quot;
 rotate_mcp_service_token=&quot;${ROTATE_MCP_SERVICE_TOKEN:-false}&quot;
+rotate_ai_service_token=&quot;${ROTATE_AI_SERVICE_TOKEN:-false}&quot;
 rotate_picsure_internal_token=&quot;${ROTATE_PICSURE_INTERNAL_TOKEN:-false}&quot;
 adopt_picsure_internal_token=&quot;${ADOPT_PICSURE_INTERNAL_TOKEN:-false}&quot;
 
@@ -222,13 +236,14 @@ if [ &quot;$render_gateway&quot; != &quot;true&quot; ] &amp;&amp;
    [ &quot;$render_operations&quot; != &quot;true&quot; ] &amp;&amp;
    [ &quot;$render_query&quot; != &quot;true&quot; ] &amp;&amp;
    [ &quot;$render_mcp&quot; != &quot;true&quot; ] &amp;&amp;
+   [ &quot;$render_ai_service&quot; != &quot;true&quot; ] &amp;&amp;
    [ &quot;$render_auth_hpds&quot; != &quot;true&quot; ] &amp;&amp;
    [ &quot;$render_open_hpds&quot; != &quot;true&quot; ] &amp;&amp;
    [ &quot;$render_visualization&quot; != &quot;true&quot; ] &amp;&amp;
    [ &quot;$render_logging&quot; != &quot;true&quot; ] &amp;&amp;
    [ &quot;$render_dictionary&quot; != &quot;true&quot; ]; then
   echo &quot;Error: no service was selected to render.&quot; &gt;&amp;2
-  echo &quot;Set at least one of RENDER_GATEWAY, RENDER_OPERATIONS, RENDER_QUERY, RENDER_MCP, RENDER_AUTH_HPDS, RENDER_OPEN_HPDS, RENDER_VISUALIZATION, RENDER_LOGGING or RENDER_DICTIONARY to true, then re-run this job.&quot; &gt;&amp;2
+  echo &quot;Set at least one of RENDER_GATEWAY, RENDER_OPERATIONS, RENDER_QUERY, RENDER_MCP, RENDER_AI_SERVICE, RENDER_AUTH_HPDS, RENDER_OPEN_HPDS, RENDER_VISUALIZATION, RENDER_LOGGING or RENDER_DICTIONARY to true, then re-run this job.&quot; &gt;&amp;2
   exit 1
 fi
 
@@ -248,11 +263,15 @@ if [ &quot;$render_logging&quot; = &quot;true&quot; ] &amp;&amp; [ &quot;$render
    [ &quot;$render_mcp&quot; = &quot;true&quot; ]; then
   all_logging_consumers_selected=true
 fi
+# pic-sure-ai-service presents the key too, but only where it runs.
+if [ &quot;${include_ai_service:-false}&quot; = &quot;true&quot; ] &amp;&amp; [ &quot;$render_ai_service&quot; != &quot;true&quot; ]; then
+  all_logging_consumers_selected=false
+fi
 
 logging_consumer_selected=false
 if [ &quot;$render_logging&quot; = &quot;true&quot; ] || [ &quot;$render_gateway&quot; = &quot;true&quot; ] || [ &quot;$render_operations&quot; = &quot;true&quot; ] ||
    [ &quot;$render_visualization&quot; = &quot;true&quot; ] || [ &quot;$render_dictionary&quot; = &quot;true&quot; ] ||
-   [ &quot;$render_mcp&quot; = &quot;true&quot; ]; then
+   [ &quot;$render_mcp&quot; = &quot;true&quot; ] || [ &quot;$render_ai_service&quot; = &quot;true&quot; ]; then
   logging_consumer_selected=true
 fi
 
@@ -297,6 +316,7 @@ fi
 if [ &quot;$rotate_logging_api_key&quot; = &quot;true&quot; ] &amp;&amp; [ &quot;$all_logging_consumers_selected&quot; != &quot;true&quot; ]; then
   echo &quot;Error: ROTATE_LOGGING_API_KEY changes a value that the pic-sure-logging, gateway, operations, visualization, dictionary and mcp services share between them.&quot; &gt;&amp;2
   echo &quot;Set RENDER_LOGGING, RENDER_GATEWAY, RENDER_OPERATIONS, RENDER_VISUALIZATION, RENDER_DICTIONARY and RENDER_MCP all true so the six render together, then redeploy all six.&quot; &gt;&amp;2
+  echo &quot;When the include_ai_service global is true, set RENDER_AI_SERVICE true as well and redeploy pic-sure-ai-service.&quot; &gt;&amp;2
   exit 1
 fi
 
@@ -331,6 +351,13 @@ fi
 if [ &quot;$rotate_mcp_service_token&quot; = &quot;true&quot; ] &amp;&amp; [ &quot;$all_mcp_consumers_selected&quot; != &quot;true&quot; ]; then
   echo &quot;Error: ROTATE_MCP_SERVICE_TOKEN changes a value that the gateway and pic-sure-mcp share between them.&quot; &gt;&amp;2
   echo &quot;Set RENDER_GATEWAY and RENDER_MCP both true so the two render together, then redeploy both.&quot; &gt;&amp;2
+  exit 1
+fi
+
+if [ &quot;$rotate_ai_service_token&quot; = &quot;true&quot; ] &amp;&amp;
+   { [ &quot;$render_gateway&quot; != &quot;true&quot; ] || [ &quot;$render_ai_service&quot; != &quot;true&quot; ]; }; then
+  echo &quot;Error: ROTATE_AI_SERVICE_TOKEN changes a value that the gateway and pic-sure-ai-service share between them.&quot; &gt;&amp;2
+  echo &quot;Set RENDER_GATEWAY and RENDER_AI_SERVICE both true so the two render together, then redeploy both.&quot; &gt;&amp;2
   exit 1
 fi
 
@@ -397,6 +424,15 @@ fi
 
 cd app-infrastructure/template-renderer
 tfstate_dir=&quot;$PWD&quot;
+
+if [ &quot;$render_ai_service&quot; = &quot;true&quot; ] &amp;&amp; ! grep -q &apos;^variable &quot;render_ai_service&quot;&apos; variables.tf; then
+  if [ &quot;$rotate_ai_service_token&quot; = &quot;true&quot; ]; then
+    echo &quot;Error: infrastructure revision ${INFRASTRUCTURE_GIT_HASH:-} is from before pic-sure-ai-service, so it cannot render AI_SERVICE_TOKEN.&quot; &gt;&amp;2
+    exit 1
+  fi
+  echo &quot;WARNING: infrastructure revision ${INFRASTRUCTURE_GIT_HASH:-} is from before pic-sure-ai-service, so this run does not render ai-service.env.&quot; &gt;&amp;2
+  render_ai_service=false
+fi
 
 download_s3_template() {
   local object_key=$1
@@ -470,12 +506,24 @@ resolve_auth_hpds_template() {
 
 resolve_gateway_template() {
   local revision_sets_trusted_proxies=false
+  local revision_sets_ai_service_token=false
+
+  if grep -q &apos;^AI_SERVICE_TOKEN=&apos; &quot;templates/gateway.env.tftpl&quot;; then
+    revision_sets_ai_service_token=true
+  fi
 
   if grep -q &apos;^RATE_LIMIT_TRUSTED_PROXIES=&apos; &quot;templates/gateway.env.tftpl&quot;; then
     revision_sets_trusted_proxies=true
   fi
 
   resolve_template &quot;configs/gateway/templates&quot; &quot;gateway.env.tftpl&quot;
+
+  if [ &quot;${include_ai_service:-false}&quot; = &quot;true&quot; ] &amp;&amp; [ &quot;$revision_sets_ai_service_token&quot; = &quot;true&quot; ] &amp;&amp;
+     ! grep -q &apos;^AI_SERVICE_TOKEN=&apos; &quot;templates/gateway.env.tftpl&quot;; then
+    echo &quot;Error: templates/gateway.env.tftpl does not set AI_SERVICE_TOKEN, so the gateway would reject every call from pic-sure-ai-service.&quot; &gt;&amp;2
+    echo &quot;The template in use is the shared S3 template, and it predates pic-sure-ai-service. Add the AI_SERVICE_ lines from infrastructure revision ${INFRASTRUCTURE_GIT_HASH:-} to s3://${stack_s3_bucket}/configs/gateway/templates/gateway.env.tftpl through Download and Upload PIC-SURE Configuration Template, then re-run this job.&quot; &gt;&amp;2
+    exit 1
+  fi
 
   if [ &quot;$revision_sets_trusted_proxies&quot; = &quot;true&quot; ] &amp;&amp; ! grep -q &apos;^RATE_LIMIT_TRUSTED_PROXIES=&apos; &quot;templates/gateway.env.tftpl&quot;; then
     echo &quot;Error: templates/gateway.env.tftpl does not set RATE_LIMIT_TRUSTED_PROXIES, so the gateway.env it renders would carry neither the gateway&apos;s trusted proxies nor the rate-limit switch.&quot; &gt;&amp;2
@@ -498,6 +546,10 @@ fi
 
 if [ &quot;$render_mcp&quot; = &quot;true&quot; ]; then
   resolve_template &quot;configs/mcp/templates&quot; &quot;mcp.env.tftpl&quot;
+fi
+
+if [ &quot;$render_ai_service&quot; = &quot;true&quot; ]; then
+  resolve_template &quot;configs/ai-service/templates&quot; &quot;ai-service.env.tftpl&quot;
 fi
 
 if [ &quot;$render_auth_hpds&quot; = &quot;true&quot; ]; then
@@ -576,6 +628,9 @@ resolve_shared_value() {
     case &quot;$key&quot; in
       MCP_SERVICE_TOKEN)
         rotation_flag=ROTATE_MCP_SERVICE_TOKEN
+        ;;
+      AI_SERVICE_TOKEN)
+        rotation_flag=ROTATE_AI_SERVICE_TOKEN
         ;;
       *)
         rotation_flag=ROTATE_STACK_SECRETS
@@ -765,6 +820,7 @@ if [ &quot;$logging_consumer_selected&quot; = &quot;true&quot; ]; then
     if [ &quot;$all_logging_consumers_selected&quot; != &quot;true&quot; ]; then
       echo &quot;Error: nothing is rendered at s3://${stack_s3_bucket}/${logging_env_key}, so this run would have to mint LOGGING_API_KEY.&quot; &gt;&amp;2
       echo &quot;That value is shared by the pic-sure-logging, gateway, operations, visualization, dictionary and mcp services: set RENDER_LOGGING, RENDER_GATEWAY, RENDER_OPERATIONS, RENDER_VISUALIZATION, RENDER_DICTIONARY and RENDER_MCP all true so all six render together on a first render.&quot; &gt;&amp;2
+      echo &quot;When the include_ai_service global is true, set RENDER_AI_SERVICE true as well.&quot; &gt;&amp;2
       exit 1
     fi
     generate_shared_token
@@ -774,6 +830,69 @@ if [ &quot;$logging_consumer_selected&quot; = &quot;true&quot; ]; then
 
   echo &quot;Logging key resolution:&quot;
   echo &quot;  LOGGING_API_KEY: ${logging_api_key_origin}&quot;
+fi
+
+# AI_SERVICE_TOKEN is shared by the gateway and pic-sure-ai-service. Every gateway render resolves it, because gateway.env is
+# written whole and a render that left it out would blank it.
+ai_service_token=&quot;&quot;
+ai_service_token_previous=&quot;&quot;
+if [ &quot;$render_gateway&quot; = &quot;true&quot; ] || [ &quot;$render_ai_service&quot; = &quot;true&quot; ]; then
+  gateway_ai_env_copy=&quot;&quot;
+  ai_service_env_copy=&quot;&quot;
+
+  for rendered_service in gateway ai-service; do
+    rendered_key=&quot;configs/${rendered_service}/${TARGET_STACK}/${rendered_service}.env&quot;
+    new_temp_file &quot;${rendered_service}.ai.env&quot;
+    rendered_copy=&quot;$temp_file_path&quot;
+    if download_s3_template &quot;$rendered_key&quot; &quot;$rendered_copy&quot;; then
+      case &quot;$rendered_service&quot; in
+        gateway)
+          gateway_ai_env_copy=&quot;$rendered_copy&quot;
+          ;;
+        ai-service)
+          ai_service_env_copy=&quot;$rendered_copy&quot;
+          ;;
+      esac
+    else
+      download_status=$?
+      if [ &quot;$download_status&quot; -ne 1 ]; then
+        echo &quot;Error: could not read s3://${stack_s3_bucket}/${rendered_key} back to recover AI_SERVICE_TOKEN, so this run stops.&quot; &gt;&amp;2
+        exit &quot;$download_status&quot;
+      fi
+    fi
+  done
+
+  if [ &quot;$rotate_ai_service_token&quot; = &quot;true&quot; ]; then
+    # The value pic-sure-ai-service was last rendered with is the one its running container presents.
+    for rendered_copy in &quot;$ai_service_env_copy&quot; &quot;$gateway_ai_env_copy&quot;; do
+      if [ -z &quot;$ai_service_token_previous&quot; ] &amp;&amp; [ -n &quot;$rendered_copy&quot; ]; then
+        read_env_value &quot;$rendered_copy&quot; &quot;AI_SERVICE_TOKEN&quot;
+        ai_service_token_previous=&quot;$env_value&quot;
+      fi
+    done
+    resolved_origin=generate
+  else
+    resolve_shared_value &quot;AI_SERVICE_TOKEN&quot; &quot;$gateway_ai_env_copy&quot; &quot;$ai_service_env_copy&quot;
+    ai_service_token=&quot;$resolved_value&quot;
+  fi
+  ai_service_token_origin=&quot;$resolved_origin&quot;
+
+  if [ &quot;$ai_service_token_origin&quot; = &quot;generate&quot; ]; then
+    if [ &quot;$render_ai_service&quot; != &quot;true&quot; ]; then
+      ai_service_token_origin=&quot;blank, pic-sure-ai-service is not rendered for this stack&quot;
+    elif [ &quot;$render_gateway&quot; != &quot;true&quot; ]; then
+      echo &quot;Error: nothing rendered for stack ${TARGET_STACK} carries AI_SERVICE_TOKEN, so this run would have to mint it.&quot; &gt;&amp;2
+      echo &quot;That value is shared by the gateway and pic-sure-ai-service: set RENDER_GATEWAY and RENDER_AI_SERVICE both true so both render together on a first render, then redeploy both.&quot; &gt;&amp;2
+      exit 1
+    else
+      generate_shared_token
+      ai_service_token=&quot;$generated_value&quot;
+      ai_service_token_origin=generated
+    fi
+  fi
+
+  echo &quot;AI service token resolution:&quot;
+  echo &quot;  AI_SERVICE_TOKEN: ${ai_service_token_origin}&quot;
 fi
 
 mcp_service_token=&quot;&quot;
@@ -1105,6 +1224,27 @@ fi
 
 if [ &quot;$render_gateway&quot; = &quot;true&quot; ]; then
   export TF_VAR_mcp_service_token_previous=&quot;$mcp_service_token_previous&quot;
+fi
+
+# Terraform ignores a TF_VAR_ the checked-out revision does not declare, so none of these can break an older revision.
+if [ &quot;$render_mcp&quot; = &quot;true&quot; ]; then
+  export TF_VAR_mcp_enabled=&quot;${mcp_enabled:-false}&quot;
+fi
+
+if [ &quot;$render_gateway&quot; = &quot;true&quot; ] || [ &quot;$render_ai_service&quot; = &quot;true&quot; ]; then
+  export TF_VAR_ai_service_token=&quot;$ai_service_token&quot;
+  export TF_VAR_ai_service_token_previous=&quot;$ai_service_token_previous&quot;
+fi
+
+if [ &quot;$render_ai_service&quot; = &quot;true&quot; ]; then
+  export TF_VAR_render_ai_service=true
+  export TF_VAR_ai_service_enabled=&quot;${ai_service_enabled:-false}&quot;
+  export TF_VAR_ai_workbench_enabled=&quot;${ai_workbench_enabled:-false}&quot;
+  export TF_VAR_ai_workbench_sandbox_image=&quot;${ai_workbench_sandbox_image:-}&quot;
+  # Blank would replace the revision&apos;s default model.
+  if [ -n &quot;${ai_service_bedrock_model_id:-}&quot; ]; then
+    export TF_VAR_ai_service_bedrock_model_id=&quot;$ai_service_bedrock_model_id&quot;
+  fi
 fi
 
 if [ &quot;$render_operations&quot; = &quot;true&quot; ]; then

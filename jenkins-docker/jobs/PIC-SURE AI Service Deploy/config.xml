@@ -1,0 +1,98 @@
+<?xml version='1.1' encoding='UTF-8'?>
+<project>
+  <actions/>
+  <description>Runs the &quot;deploy-ai-service.sh&quot; script on the AI service EC2 server. The script waits for the new container to be healthy and puts the previous version back when it is not, so a failed run normally leaves the old version serving. The host exists only on a stack built with the include_ai_service global set to true.</description>
+  <keepDependencies>false</keepDependencies>
+  <properties>
+    <hudson.model.ParametersDefinitionProperty>
+      <parameterDefinitions>
+        <hudson.model.StringParameterDefinition>
+          <name>S3_BUCKET_NAME</name>
+          <defaultValue>${stack_s3_bucket}</defaultValue>
+          <trim>true</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>TARGET_STACK</name>
+          <trim>true</trim>
+        </hudson.model.StringParameterDefinition>
+      </parameterDefinitions>
+    </hudson.model.ParametersDefinitionProperty>
+  </properties>
+  <scm class="hudson.scm.NullSCM"/>
+  <canRoam>true</canRoam>
+  <disabled>false</disabled>
+  <blockBuildWhenDownstreamBuilding>false</blockBuildWhenDownstreamBuilding>
+  <blockBuildWhenUpstreamBuilding>false</blockBuildWhenUpstreamBuilding>
+  <jdk>(System)</jdk>
+  <triggers/>
+  <concurrentBuild>true</concurrentBuild>
+  <builders>
+    <hudson.tasks.Shell>
+      <command>#!/usr/bin/env bash
+set -euo pipefail
+
+source_scripts_folder=&quot;${JENKINS_HOME}/workspace/Bash_Functions/&quot;
+shopt -s nullglob
+for script_file in &quot;${source_scripts_folder}&quot;*.sh; do
+  chmod +x &quot;${script_file}&quot; || true
+  if [[ -f &quot;${script_file}&quot; &amp;&amp; -x &quot;${script_file}&quot; ]]; then
+    echo &quot;sourcing ${script_file}&quot;
+    source &quot;${script_file}&quot;
+  fi
+done
+shopt -u nullglob
+
+for fn in assume_role wait_for_command reset_role; do
+  if ! command -v &quot;${fn}&quot; &gt;/dev/null 2&gt;&amp;1; then
+    echo &quot;ERROR: required function &apos;${fn}&apos; is not loaded from ${source_scripts_folder}&quot; &gt;&amp;2
+    exit 1
+  fi
+done
+
+: &quot;${TARGET_STACK:?TARGET_STACK is required}&quot;
+: &quot;${S3_BUCKET_NAME:?S3_BUCKET_NAME is required}&quot;
+
+aws s3 cp &quot;s3://${S3_BUCKET_NAME}/deployment_state_metadata/${TARGET_STACK}/terraform.tfstate&quot; &quot;terraform.tfstate&quot;
+ai_service_instance_id=&quot;$(jq -r &apos;.outputs[&quot;ai-service-ec2-id&quot;].value // empty&apos; terraform.tfstate)&quot;
+rm -f terraform.tfstate
+
+if [[ -z &quot;${ai_service_instance_id}&quot; ]]; then
+  echo &quot;ERROR: stack ${TARGET_STACK} has no AI service host. Set the include_ai_service global to true and rebuild the stack with Check For Updates.&quot; &gt;&amp;2
+  exit 1
+fi
+echo &quot;AI service instance ID: ${ai_service_instance_id}&quot;
+
+assume_role
+
+deploy_command=&quot;sudo /opt/picsure/deploy-ai-service.sh --stack_s3_bucket ${S3_BUCKET_NAME} --target_stack ${TARGET_STACK}&quot;
+echo &quot;${deploy_command}&quot;
+
+command_id=&quot;$(
+  aws ssm send-command \
+    --instance-ids &quot;${ai_service_instance_id}&quot; \
+    --document-name &quot;AWS-RunShellScript&quot; \
+    --comment &quot;Deploy AI service&quot; \
+    --parameters &quot;$(jq -n --arg cmd &quot;${deploy_command}&quot; &apos;{commands: [$cmd]}&apos;)&quot; \
+    --query &quot;Command.CommandId&quot; \
+    --output text
+)&quot;
+
+# The script does its own health check. wait_for_spring_boot_ssm_logs cannot be used here: it reads root&apos;s
+# containers, and this one belongs to the picsure-ai user.
+wait_for_command &quot;${command_id}&quot; &quot;${ai_service_instance_id}&quot;
+
+reset_role
+</command>
+      <configuredLocalRules/>
+    </hudson.tasks.Shell>
+  </builders>
+  <publishers/>
+  <buildWrappers>
+    <hudson.plugins.ws__cleanup.PreBuildCleanup plugin="ws-cleanup@0.48">
+      <deleteDirs>false</deleteDirs>
+      <cleanupParameter></cleanupParameter>
+      <externalDelete></externalDelete>
+      <disableDeferredWipeout>false</disableDeferredWipeout>
+    </hudson.plugins.ws__cleanup.PreBuildCleanup>
+  </buildWrappers>
+</project>

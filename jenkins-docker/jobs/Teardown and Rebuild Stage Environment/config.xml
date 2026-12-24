@@ -148,6 +148,26 @@ cd app-infrastructure
 # TODO - Needs backend state management.
 aws s3 cp s3://$stack_s3_bucket/deployment_state_metadata/${target_stack}/terraform.tfstate . || echo &quot;bad state or doesnt exist, it will be created&quot;
 
+# The AI service host downloads these as it starts and fails without them, so check before anything is destroyed.
+if [ &quot;${include_ai_service:-false}&quot; = &quot;true&quot; ] &amp;&amp; [ &quot;$isDestroyOnly&quot; != &quot;true&quot; ]; then
+  if grep -q &apos;^variable &quot;include_ai_service&quot;&apos; variables.tf; then
+    ai_service_objects=(&quot;configs/ai-service/$target_stack/ai-service.env&quot; &quot;$target_stack/containers/pic-sure-ai-service.tar.gz&quot;)
+    if [ &quot;${ai_workbench_enabled:-false}&quot; = &quot;true&quot; ]; then
+      ai_service_objects+=(&quot;$target_stack/containers/pic-sure-sandbox.tar.gz&quot;)
+    fi
+    for ai_service_object in &quot;${ai_service_objects[@]}&quot;; do
+      if ! aws s3 ls &quot;s3://$stack_s3_bucket/$ai_service_object&quot; &gt;/dev/null; then
+        echo &quot;Error: include_ai_service is true but s3://$stack_s3_bucket/$ai_service_object could not be found.&quot; &gt;&amp;2
+        echo &quot;PIC-SURE Pipeline builds the image, PIC-SURE AI Sandbox Image the sandbox, and Render PIC-SURE Configuration the env file. Nothing was destroyed.&quot; &gt;&amp;2
+        exit 1
+      fi
+    done
+    aws s3 --sse=AES256 cp scripts/deploy/deploy-ai-service.sh &quot;s3://$stack_s3_bucket/$target_stack/scripts/deploy-ai-service.sh&quot;
+  else
+    echo &quot;WARNING: include_ai_service is true but infrastructure revision ${infrastructure_git_hash} is from before pic-sure-ai-service, so this stack gets no AI service host.&quot; &gt;&amp;2
+  fi
+fi
+
 # Assume deployment role
 assume_role
 
@@ -195,6 +215,7 @@ else
   echo &quot;Error:      RENDER_LOGGING, RENDER_GATEWAY, RENDER_OPERATIONS, RENDER_VISUALIZATION,&quot; &gt;&amp;2
   echo &quot;Error:      RENDER_DICTIONARY and RENDER_MCP all true. That mints the shared key and writes&quot; &gt;&amp;2
   echo &quot;Error:      configs/pic-sure-logging/logging.env; the six must render together so they agree on it.&quot; &gt;&amp;2
+  echo &quot;Error:      When the include_ai_service global is true, RENDER_AI_SERVICE has to be true as well.&quot; &gt;&amp;2
   echo &quot;Error:   2. Update configs/pic-sure-frontend/${target_stack}/bdc.env with the same key via&quot; &gt;&amp;2
   echo &quot;Error:      &apos;Upload PIC-SURE-Frontend Configuration&apos;, or the frontend&apos;s audit events are dropped.&quot; &gt;&amp;2
   echo &quot;Error:   3. Re-run this job.&quot; &gt;&amp;2
@@ -214,6 +235,10 @@ if [ -z &quot;$logging_api_key&quot; ]; then
 fi
 
 formatted_referer_allowed_domains=$(generate_domain_regex &quot;$referer_allowed_domains&quot;)
+
+# pic-sure-ai-service gets a host only when the include_ai_service global is true. This goes through the environment because
+# Terraform ignores a TF_VAR_ the checked-out revision does not declare, so an older infrastructure revision still deploys.
+export TF_VAR_include_ai_service=&quot;${include_ai_service:-false}&quot;
 
 picsure_resource_uuid=&quot;02e23f52-f354-4e8b-992c-d37c8b9ba140&quot;
 if [ &quot;$env_is_open_access&quot; == &quot;true&quot; ]; then
